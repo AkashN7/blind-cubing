@@ -1,0 +1,242 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { MemoryRouter } from "react-router";
+import { MemoManager } from "./MemoManager";
+
+const {
+  addPairMock,
+  getPairMock,
+  updatePairMock,
+  addSubsetMock,
+  updateSubsetMock,
+  setActiveSubsetMock,
+  toastSuccessMock,
+  toastErrorMock,
+} =
+  vi.hoisted(() => ({
+    addPairMock: vi.fn(),
+    getPairMock: vi.fn(),
+    updatePairMock: vi.fn(),
+    addSubsetMock: vi.fn(),
+    updateSubsetMock: vi.fn(),
+    setActiveSubsetMock: vi.fn(),
+    toastSuccessMock: vi.fn(),
+    toastErrorMock: vi.fn(),
+  }));
+
+const pairs = [
+  {
+    id: "AB",
+    word: "Apple",
+    status: "reviewing",
+    lastReviewed: 100,
+    nextReviewAt: 200,
+    interval: 6,
+    easeFactor: 2.6,
+    repetitions: 3,
+    correctCount: 4,
+    incorrectCount: 1,
+  },
+  { id: "AC", word: "Acorn", status: "new", correctCount: 0, incorrectCount: 0 },
+];
+const subset = {
+  id: "memo-favorites",
+  name: "Favorites",
+  type: "memo" as const,
+  items: ["AB"],
+  createdAt: 1,
+};
+const otherSubset = {
+  id: "memo-other",
+  name: "Other",
+  type: "memo" as const,
+  items: ["AC"],
+  createdAt: 2,
+};
+
+vi.mock("@/db/hooks", () => ({
+  useMemoPairs: () => pairs,
+  useSubsets: () => [subset, otherSubset],
+}));
+
+vi.mock("@/db/database", () => ({
+  db: {
+    memoPairs: {
+      add: addPairMock,
+      get: getPairMock,
+      update: updatePairMock,
+    },
+    subsets: {
+      add: addSubsetMock,
+      update: updateSubsetMock,
+      delete: vi.fn(),
+      where: () => ({ equals: () => ({ toArray: async () => [subset, otherSubset] }) }),
+    },
+    transaction: async (_mode: string, _memoPairs: unknown, _subsets: unknown, callback: () => Promise<void>) =>
+      callback(),
+  },
+}));
+
+vi.mock("@/stores/trainer-store", () => ({
+  useTrainerStore: (selector: (state: { activeSubsetId: string; setActiveSubsetId: typeof setActiveSubsetMock }) => unknown) =>
+    selector({
+      activeSubsetId: "memo-favorites",
+      setActiveSubsetId: setActiveSubsetMock,
+    }),
+}));
+
+vi.mock("@/components/CsvImportDialog", () => ({
+  CsvImportDialog: () => null,
+}));
+
+vi.mock("sonner", () => ({
+  toast: { success: toastSuccessMock, error: toastErrorMock },
+}));
+
+describe("MemoManager", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getPairMock.mockImplementation(async (id: string) => pairs.find((pair) => pair.id === id));
+  });
+
+  const renderManager = () =>
+    render(
+      <MemoryRouter>
+        <MemoManager />
+      </MemoryRouter>,
+    );
+  it("shows only active subset rows and edits membership from the full-list popup", async () => {
+    const user = userEvent.setup();
+    renderManager();
+
+    expect(screen.getByText("AB")).toBeTruthy();
+    expect(screen.queryByText("AC")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Edit current subset" }));
+    expect(screen.getByRole("checkbox", { name: "Include AB" })).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: "Include AC" })).toBeTruthy();
+    await user.click(screen.getByRole("checkbox", { name: "Include AC" }));
+    await user.clear(screen.getByRole("textbox", { name: "Subset name" }));
+    await user.type(screen.getByRole("textbox", { name: "Subset name" }), "Renamed favorites");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    expect(updateSubsetMock).toHaveBeenCalledWith("memo-favorites", {
+      name: "Renamed favorites",
+      items: ["AB", "AC"],
+    });
+  });
+
+  it("selects and clears only shown pairs from the popup header checkbox", async () => {
+    const user = userEvent.setup();
+    renderManager();
+
+    await user.click(screen.getByRole("button", { name: "Edit current subset" }));
+
+    // Open filter builder and add "Pair" filter
+    await user.click(screen.getByRole("button", { name: "Add filter" }));
+    const searchInput = screen.getByPlaceholderText("Search filters...");
+    await user.type(searchInput, "pair");
+    await user.click(screen.getByRole("button", { name: /^Pair$/ }));
+
+    // Set the filter value
+    const filterInput = screen.getByPlaceholderText("e.g. AB");
+    await user.type(filterInput, "AC");
+
+    const selectAllShown = screen.getByRole("checkbox", { name: "Select all shown pairs" });
+    await user.click(selectAllShown);
+    expect((screen.getByRole("checkbox", { name: "Include AC" }) as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByText("2 selected · 1 shown")).toBeTruthy();
+
+    await user.click(selectAllShown);
+    expect((screen.getByRole("checkbox", { name: "Include AC" }) as HTMLInputElement).checked).toBe(false);
+    expect(screen.getByText("1 selected · 1 shown")).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(updateSubsetMock).toHaveBeenCalledWith("memo-favorites", {
+      name: "Favorites",
+      items: ["AB"],
+    });
+  });
+
+  it("notifies when creating a subset with an existing name", async () => {
+    const user = userEvent.setup();
+    renderManager();
+
+    await user.click(screen.getByRole("button", { name: "Create new subset" }));
+    await user.type(screen.getByRole("textbox", { name: "Subset name" }), "favorites");
+    await user.click(screen.getByRole("checkbox", { name: "Include AB" }));
+    await user.click(screen.getByRole("button", { name: "Create subset" }));
+
+    expect(addSubsetMock).not.toHaveBeenCalled();
+    expect(toastErrorMock).toHaveBeenCalledWith('A subset named “Favorites” already exists.');
+    expect(screen.getByRole("dialog")).toBeTruthy();
+  });
+
+  it("notifies when renaming a subset to another existing name", async () => {
+    const user = userEvent.setup();
+    renderManager();
+
+    await user.click(screen.getByRole("button", { name: "Edit current subset" }));
+    await user.clear(screen.getByRole("textbox", { name: "Subset name" }));
+    await user.type(screen.getByRole("textbox", { name: "Subset name" }), "other");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    expect(updateSubsetMock).not.toHaveBeenCalled();
+    expect(toastErrorMock).toHaveBeenCalledWith('A subset named “Other” already exists.');
+    expect(screen.getByRole("dialog")).toBeTruthy();
+  });
+
+  it("allows a user to create a custom double-letter pair", async () => {
+    const user = userEvent.setup();
+    renderManager();
+
+    await user.click(screen.getByRole("button", { name: "Add letter pair" }));
+    await user.type(screen.getByRole("textbox", { name: "New letter pair" }), "AA");
+    await user.type(screen.getByRole("textbox", { name: "New pair memo word" }), "Albatross");
+    await user.click(screen.getByRole("button", { name: "Add pair" }));
+
+    expect(addPairMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "AA",
+        word: "Albatross",
+        status: "new",
+        correctCount: 0,
+        incorrectCount: 0,
+      }),
+    );
+    expect(toastSuccessMock).toHaveBeenCalledWith("Added letter pair AA");
+  });
+
+  it("resets review scheduling when a memo word is changed", async () => {
+    renderManager();
+
+    const wordInput = screen.getByDisplayValue("Apple");
+    fireEvent.change(wordInput, { target: { value: "Apricot" } });
+
+    expect(updatePairMock).toHaveBeenLastCalledWith(
+      "AB",
+      expect.objectContaining({
+        word: "Apricot",
+        status: "new",
+        lastReviewed: undefined,
+        nextReviewAt: undefined,
+        interval: 0,
+        easeFactor: 2.5,
+        repetitions: 0,
+      }),
+    );
+  });
+
+  it("notifies when creating a letter pair that already exists", async () => {
+    const user = userEvent.setup();
+    renderManager();
+
+    await user.click(screen.getByRole("button", { name: "Add letter pair" }));
+    await user.type(screen.getByRole("textbox", { name: "New letter pair" }), "AB");
+    await user.click(screen.getByRole("button", { name: "Add pair" }));
+
+    expect(addPairMock).not.toHaveBeenCalled();
+    expect(toastErrorMock).toHaveBeenCalledWith("Letter pair AB already exists.");
+  });
+});
