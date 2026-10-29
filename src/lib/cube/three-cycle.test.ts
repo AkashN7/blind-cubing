@@ -55,6 +55,7 @@ describe("checkThreeCycle", () => {
 
     expect(result.kind).toBe("wrong-cycle");
     expect(result.movedPieceCount).toBe(3);
+    expect(result.movedPieces).toEqual(["UBL", "UFL", "UFR"]);
   });
 
   it("reports a cycle with the wrong sticker mapping", async () => {

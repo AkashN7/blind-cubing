@@ -199,10 +199,9 @@ All checks green: 89 tests / 21 files, lint clean, build clean.
   `occupantAt`; `traceLetterCycles` returns per-buffer cycles, targets, and
   summary text (buffer-cycle targets exclude the buffer; break-in cycles
   include it).
-- `src/lib/verification/verifier.ts` now compares the parsed memo against
-  traced targets synchronously (`verifyMemoTarget`); cycle-pair grouping for
-  3style lives in `method-adapter.ts`, where the old Set dedup was removed
-  (duplicates are legitimate because corners and edges share the alphabet).
+- `src/lib/verification/verifier.ts` initially compared the parsed memo
+  against traced target sets synchronously (`verifyMemoTarget`). This was
+  superseded by the structured path validation in Step 4.
 - `src/lib/cube/scramble-trainer.ts` builds real targets from a kpuzzle
   pattern (`buildExpectedLettersFromScramble(scramble, method)`, async); the
   fake oracle is gone.
@@ -211,7 +210,8 @@ All checks green: 89 tests / 21 files, lint clean, build clean.
   async `generateScramble` (WCA 333bf via `cubing.js`, random-move fallback).
 - `ScrambleTrainer.tsx` and `TimerPage.tsx` load scrambles asynchronously;
   the trainer verifies synchronously against the traced target and displays
-  the method's edge buffer from `DEFAULT_BUFFERS`.
+  the method's edge buffer from `DEFAULT_BUFFERS` (later replaced by
+  settings-driven method and buffers; see Step 3).
 - Updated `design/implementation-plan.md` (lines 26/451/703/816 and the
   deferred/next-step scramble entries) and
   `design/stage-6-future-enhancements.md` (scramble fidelity item marked
@@ -272,8 +272,8 @@ All checks green: 89 tests / 21 files, lint clean, build clean.
   and side-effect cases.
 - `AlgorithmManager.tsx` runs the async verifier from an effect with
   cancellation; the validator panel gained a piece-type select (3style only)
-  and shows the move count plus the deep verdict. Defaults: 3style / corner /
-  AB with the catalog AB corner algorithm.
+  and shows the move count plus the deep verdict. It later became a dedicated
+  page with blank defaults and an arbitrary-buffer control (Step 3).
 - New shared helper `src/lib/cube/three-cycle.ts` (+ tests) classifies
   no-op, same-piece, standard, reversed, mismatched-cycle, wrong-cycle, and
   side-effects; the catalog regression test now uses it, so validator and
@@ -287,6 +287,54 @@ All checks green: 89 tests / 21 files, lint clean, build clean.
 - Remaining: none — all Phase 4 catalog anomalies are resolved (0 parse
   errors, 817/817 standard) and pinned in `default-letter-pair-info.test.ts`;
   see `design/catalog-anomalies.md`.
+
+### Step 3 — settings-driven buffers (complete)
+
+- `ScrambleTrainer.tsx` became fully settings-driven: `primaryMethod`,
+  `cornerBuffer`, and `edgeBuffer` come from the settings store and are shown
+  read-only. The target count shown at this stage was removed in Step 4.
+- `buildExpectedLettersFromScramble` accepts explicit buffers and falls back to
+  `DEFAULT_BUFFERS`; Step 4 extended its options with `parityEdgeSwap`.
+- `verifyAlgorithm(..., buffer = DEFAULT_BUFFERS["3style"][pieceType])`
+  deep-checks 3-Style against any A–X buffer and labels buffer conflicts with
+  the sticker location, e.g. `C (UFR)`. OP/M2 remain structural-only.
+- The validator UI starts blank, defaults its buffer to the user's settings
+  buffer for the selected piece type, and shows regular, commutator, and
+  combined-notation examples.
+  `normalizeAlgorithmInput` wraps bracket-less `setup : alg` and `A , B`
+  inputs in `[ ... ]`; the panel reports the interpreted sequence, and move
+  counts use `experimentalLeafMoves()` (true leaf moves, not group nodes).
+- Shared `BufferSelect` (`src/components/BufferSelect.tsx`) shows location
+  labels (`C (UFR)`) and is reused by Settings, the create-algorithm dialog,
+  and the validator.
+- The validator now lives at `/algorithms/validator`
+  (`src/pages/algorithms/AlgorithmValidator.tsx`), linked from the Algorithms
+  header, the command palette, and a Home feature card. The inline card was
+  removed from `AlgorithmManager.tsx`.
+- Checks: 147 tests / 26 files passed, lint clean, production build clean.
+
+### Step 4 - structured 3-Style scramble verification (complete)
+
+- 333bf scrambles are applied in full and then normalized by center signatures
+  to white-top/green-front (`normalize3x3x3Orientation` in `model.ts`). Wide
+  turns are not stripped, and the algorithm validator stays normalization-free.
+- `cycle-tracer.ts` returns structured paths per buffer: target letters, cycle
+  summaries, buffer-entry detection, and a parity swap map. Buffer-piece
+  flips/twists and buffer targets are omitted; a moved buffer piece means there
+  is no buffer cycle; non-buffer cycles start at a valid break-in and include
+  the closing letter.
+- `scramble-trainer.ts` builds separate edge, corner, flip, twist, and parity
+  sections; the default parity edge swap is `B` (UR), configurable in Settings
+  with a piece-level selector that excludes the edge buffer. The page no longer
+  shows a target count.
+- `verifier.ts` walks each submitted section against the scrambled state,
+  accepts alternate stickers and valid break-in paths, rejects buffer-entry
+  cycles, and reports expected/missing/extra values per section. OP/M2 are
+  unsupported placeholders.
+- `ScrambleTrainer.tsx` uses separate inputs, explicit Verify, sectioned
+  results, and reveal. `method-adapter.ts` and `diagnostics.ts` were removed as
+  obsolete.
+- Checks: 213 tests / 32 files passed, lint clean, production build clean.
 
 ## Locked UI directives (still in force)
 

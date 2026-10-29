@@ -33,6 +33,7 @@ export function AlgorithmHistoryDialog({
 
   const handleDelete = async (solveId?: number) => {
     if (solveId === undefined) return;
+    if (!window.confirm("Delete this attempt? This cannot be undone.")) return;
     setDeletingId(solveId);
     try {
       await deleteAlgorithmSolve(solveId);

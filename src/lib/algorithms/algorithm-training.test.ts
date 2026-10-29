@@ -3,6 +3,7 @@ import {
   applyHintReview,
   createAlgorithmSession,
   deleteAlgorithmSolve,
+  getOrCreateAlgorithmSession,
   recordAlgorithmAttempt,
   recordHintedAttempt,
 } from "./algorithm-training";
@@ -17,7 +18,9 @@ const {
   solvesWhereToArray,
   sessionsAdd,
   sessionsCount,
+  sessionsGet,
   sessionsUpdate,
+  sessionsWhereToArray,
 } = vi.hoisted(() => ({
   algorithmsGet: vi.fn(),
   algorithmsUpdate: vi.fn(),
@@ -28,7 +31,9 @@ const {
   solvesWhereToArray: vi.fn(),
   sessionsAdd: vi.fn(),
   sessionsCount: vi.fn(),
+  sessionsGet: vi.fn(),
   sessionsUpdate: vi.fn(),
+  sessionsWhereToArray: vi.fn(),
 }));
 
 vi.mock("@/db/database", () => ({
@@ -46,8 +51,14 @@ vi.mock("@/db/database", () => ({
     },
     sessions: {
       add: sessionsAdd,
+      get: sessionsGet,
       update: sessionsUpdate,
-      where: () => ({ equals: () => ({ count: sessionsCount }) }),
+      where: () => ({
+        equals: () => ({
+          count: sessionsCount,
+          toArray: sessionsWhereToArray,
+        }),
+      }),
     },
     transaction: (_mode: string, ...args: unknown[]) => {
       const callback = args[args.length - 1] as () => Promise<void>;
@@ -76,8 +87,10 @@ describe("algorithm-training", () => {
     algorithmsGet.mockResolvedValue({ ...baseAlgorithm });
     solvesWhereToArray.mockResolvedValue([]);
     sessionsCount.mockResolvedValue(0);
+    sessionsGet.mockResolvedValue(undefined);
     sessionsAdd.mockResolvedValue(undefined);
     sessionsUpdate.mockResolvedValue(undefined);
+    sessionsWhereToArray.mockResolvedValue([]);
     solvesAdd.mockResolvedValue(1);
   });
 
@@ -182,6 +195,48 @@ describe("algorithm-training", () => {
       expect.objectContaining({
         id: sessionId,
         name: "Algorithm session 3",
+        trainerType: "algorithm",
+      }),
+    );
+  });
+
+  it("reuses the active algorithm session", async () => {
+    sessionsGet.mockResolvedValue({
+      id: "session-active",
+      trainerType: "algorithm",
+    });
+
+    await expect(getOrCreateAlgorithmSession("session-active")).resolves.toBe(
+      "session-active",
+    );
+    expect(sessionsAdd).not.toHaveBeenCalled();
+    expect(sessionsWhereToArray).not.toHaveBeenCalled();
+  });
+
+  it("reuses the most recently used algorithm session with attempts", async () => {
+    sessionsWhereToArray.mockResolvedValue([
+      { id: "empty-new", trainerType: "algorithm", createdAt: 3, lastUsedAt: 3 },
+      { id: "recent", trainerType: "algorithm", createdAt: 2, lastUsedAt: 2 },
+      { id: "old", trainerType: "algorithm", createdAt: 1, lastUsedAt: 1 },
+    ]);
+    solvesWhereToArray.mockResolvedValue([
+      { sessionId: "recent" },
+      { sessionId: "old" },
+    ]);
+
+    await expect(getOrCreateAlgorithmSession()).resolves.toBe("recent");
+    expect(sessionsAdd).not.toHaveBeenCalled();
+  });
+
+  it("creates a session when no algorithm session exists", async () => {
+    sessionsWhereToArray.mockResolvedValue([]);
+
+    const sessionId = await getOrCreateAlgorithmSession();
+
+    expect(sessionId).toBeTruthy();
+    expect(sessionsAdd).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: sessionId,
         trainerType: "algorithm",
       }),
     );

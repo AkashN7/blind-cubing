@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { exportAlgorithmCsv, parseAlgorithmCsvText } from "./algorithm-csv";
+import type { Algorithm } from "@/db/database";
+import {
+  exportAlgorithmCsv,
+  mergeAlgorithmCsvRows,
+  parseAlgorithmCsvText,
+} from "./algorithm-csv";
 
 describe("algorithm CSV helpers", () => {
   it("parses algorithm rows from a CSV string", () => {
@@ -29,6 +34,93 @@ describe("algorithm CSV helpers", () => {
         notes: "review",
       },
     ]);
+  });
+
+  it("preserves verification and review state when the algorithm is unchanged", () => {
+    const existing: Algorithm = {
+      id: "3style:corner:C:AB",
+      method: "3style",
+      pieceType: "corner",
+      buffer: "C",
+      target: "AB",
+      algorithm: "R U R' U'",
+      notes: "old notes",
+      status: "reviewing",
+      lastReviewed: 10,
+      nextReviewAt: 20,
+      interval: 3,
+      easeFactor: 2.1,
+      repetitions: 4,
+      bestTimeMs: 1000,
+      lastTimeMs: 2000,
+      verificationStatus: "valid",
+      verificationMessage: "Valid 3-cycle in 4 moves.",
+      verifiedAlgorithm: "R U R' U'",
+    };
+
+    const [merged] = mergeAlgorithmCsvRows(
+      [
+        {
+          target: "AB",
+          method: "3style",
+          pieceType: "corner",
+          buffer: "C",
+          algorithm: "R U R' U'",
+          notes: "new notes",
+        },
+      ],
+      [existing],
+    );
+
+    expect(merged).toMatchObject({
+      notes: "new notes",
+      status: "reviewing",
+      verificationStatus: "valid",
+      verificationMessage: "Valid 3-cycle in 4 moves.",
+      verifiedAlgorithm: "R U R' U'",
+    });
+  });
+
+  it("resets verification and review state when the algorithm changes", () => {
+    const existing: Algorithm = {
+      id: "3style:corner:C:AB",
+      method: "3style",
+      pieceType: "corner",
+      buffer: "C",
+      target: "AB",
+      algorithm: "R U",
+      status: "reviewing",
+      lastReviewed: 10,
+      nextReviewAt: 20,
+      interval: 3,
+      easeFactor: 2.1,
+      repetitions: 4,
+      verificationStatus: "valid",
+      verificationMessage: "Valid 3-cycle in 4 moves.",
+      verifiedAlgorithm: "R U",
+    };
+
+    const [merged] = mergeAlgorithmCsvRows(
+      [
+        {
+          target: "AB",
+          method: "3style",
+          pieceType: "corner",
+          buffer: "C",
+          algorithm: "R U2",
+        },
+      ],
+      [existing],
+    );
+
+    expect(merged).toMatchObject({
+      status: "new",
+      lastReviewed: undefined,
+      nextReviewAt: undefined,
+    });
+    expect(merged.verificationStatus).toBeUndefined();
+    expect(merged.verificationMessage).toBeUndefined();
+    expect(merged.verifiedAlgorithm).toBeUndefined();
   });
 
   it("exports algorithm rows back to CSV", () => {

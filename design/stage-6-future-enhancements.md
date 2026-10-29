@@ -78,7 +78,7 @@ The following work is now implemented and should no longer be treated as future 
 ### 4. Full solution reveal and cycle animation
 - Phase: 5
 - Status: Partially implemented
-- Summary: The app now includes a reveal panel with a step-through cycle teaching view, but it still lacks the deeper 3D cube animation and full guided solution experience described by the roadmap.
+- Summary: The app now includes a reveal panel with a cycle trace view, but it still lacks the deeper 3D cube animation and full guided solution experience described by the roadmap.
 - Why it is not fully deferred: Core teaching support is already in place; the remaining work is around richer visualization and better explanation of the full cycle path.
 - Required outcomes:
   - reveal one valid complete memo for a scramble
@@ -91,7 +91,7 @@ The following work is now implemented and should no longer be treated as future 
 ### 5. Advanced algorithm verification tooling
 - Phase: 3
 - Status: Completed
-- Summary: The validator panel is now backed by real puzzle verification: sequences are parsed with `cubing/alg`, applied to the 3x3x3 kpuzzle state through the letter-state layer, and classified against the selected buffer/target pair for 3-Style (standard, reversed, mismatched, wrong-cycle, same-piece, side-effect cases). OP/M2 stay structural-only until those built-in placeholder algorithms are replaced.
+- Summary: The dedicated `/algorithms/validator` page is backed by real puzzle verification: sequences are parsed with `cubing/alg`, applied to the 3x3x3 kpuzzle state through the letter-state layer, and classified against the selected buffer/target pair for 3-Style (standard, reversed, mismatched, wrong-cycle, same-piece, side-effect cases). It defaults to the user's settings buffer, can test any A–X buffer with location labels such as `C (UFR)`, normalizes bracket-less commutators/conjugations, and counts leaf moves. OP/M2 stay structural-only until those built-in placeholder algorithms are replaced.
 - Why it is not fully deferred: Validation helpers and the user-facing checker are already in place, and the remaining work is expanding them into a stronger algorithm teaching tool.
 - Required outcomes:
   - parse algs and evaluate their effect on target pieces
@@ -130,7 +130,7 @@ The following work is now implemented and should no longer be treated as future 
 ### 8. Official or stronger scramble generation fidelity
 - Phase: 5
 - Status: Completed
-- Summary: Scramble generation now uses official WCA random-state 333bf scrambles via `cubing.js` (`randomScrambleForEvent("333bf")`), with a random-move fallback that avoids consecutive same/opposite faces. Both the timer and scramble trainer load scrambles asynchronously.
+- Summary: Scramble generation now uses official WCA random-state 333bf scrambles via `cubing.js` (`randomScrambleForEvent("333bf")`), with a random-move fallback that avoids consecutive same/opposite faces. Both the timer and scramble trainer load scrambles asynchronously. The trainer applies wide turns in full and normalizes by cube centers before tracing.
 - Required outcomes:
   - deterministic quality checks on scramble generation
   - better random-state handling

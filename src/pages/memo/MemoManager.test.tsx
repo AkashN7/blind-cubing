@@ -54,10 +54,41 @@ const otherSubset = {
   items: ["AC"],
   createdAt: 2,
 };
+const defaultSubsets = [
+  {
+    id: "default:memo:all",
+    name: "3-Style · all possible",
+    type: "memo" as const,
+    items: ["AB", "AC"],
+    createdAt: 0,
+    builtIn: true,
+  },
+  {
+    id: "default:memo:corners",
+    name: "3-Style · corners (buffer C)",
+    type: "memo" as const,
+    items: ["AC"],
+    createdAt: 0,
+    builtIn: true,
+  },
+];
+const trainerState = { activeSubsetId: "memo-favorites" as string | null };
 
 vi.mock("@/db/hooks", () => ({
   useMemoPairs: () => pairs,
-  useSubsets: () => [subset, otherSubset],
+  useResolvedMemoSubsets: () => ({
+    subsets: [
+      ...defaultSubsets,
+      { ...subset, builtIn: false },
+      { ...otherSubset, builtIn: false },
+    ],
+    defaultSubsets,
+    customSubsets: [
+      { ...subset, builtIn: false },
+      { ...otherSubset, builtIn: false },
+    ],
+    loaded: true,
+  }),
 }));
 
 vi.mock("@/db/database", () => ({
@@ -73,15 +104,22 @@ vi.mock("@/db/database", () => ({
       delete: vi.fn(),
       where: () => ({ equals: () => ({ toArray: async () => [subset, otherSubset] }) }),
     },
-    transaction: async (_mode: string, _memoPairs: unknown, _subsets: unknown, callback: () => Promise<void>) =>
-      callback(),
+    memoReviews: {
+      where: () => ({
+        equals: () => ({ delete: vi.fn() }),
+      }),
+    },
+    transaction: async (_mode: string, ...args: unknown[]) => {
+      const callback = args.at(-1) as () => Promise<void>;
+      return callback();
+    },
   },
 }));
 
 vi.mock("@/stores/trainer-store", () => ({
-  useTrainerStore: (selector: (state: { activeSubsetId: string; setActiveSubsetId: typeof setActiveSubsetMock }) => unknown) =>
+  useTrainerStore: (selector: (state: { activeSubsetId: string | null; setActiveSubsetId: typeof setActiveSubsetMock }) => unknown) =>
     selector({
-      activeSubsetId: "memo-favorites",
+      activeSubsetId: trainerState.activeSubsetId,
       setActiveSubsetId: setActiveSubsetMock,
     }),
 }));
@@ -97,6 +135,7 @@ vi.mock("sonner", () => ({
 describe("MemoManager", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    trainerState.activeSubsetId = "memo-favorites";
     getPairMock.mockImplementation(async (id: string) => pairs.find((pair) => pair.id === id));
   });
 
@@ -125,6 +164,30 @@ describe("MemoManager", () => {
       name: "Renamed favorites",
       items: ["AB", "AC"],
     });
+  });
+
+  it("uses read-only default subsets without offering edit or delete actions", () => {
+    trainerState.activeSubsetId = "default:memo:corners";
+    renderManager();
+
+    expect(screen.getAllByText("3-Style · corners (buffer C)").length).toBeGreaterThan(0);
+    expect(screen.getByText("Default")).toBeTruthy();
+    expect(screen.getByText("AC")).toBeTruthy();
+    expect(screen.queryByText("AB")).toBeNull();
+
+    const editButton = screen.getByRole("button", {
+      name: "Edit current subset",
+    }) as HTMLButtonElement;
+    expect(editButton.disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Delete subset" })).toBeNull();
+  });
+
+  it("marks the all pairs set as default", () => {
+    trainerState.activeSubsetId = null;
+    renderManager();
+
+    expect(screen.getByText("All pairs")).toBeTruthy();
+    expect(screen.getByText("Default")).toBeTruthy();
   });
 
   it("selects and clears only shown pairs from the popup header checkbox", async () => {

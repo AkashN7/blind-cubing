@@ -5,7 +5,10 @@ export type BldMethod = "op" | "m2" | "3style";
 export type PieceType = "corner" | "edge";
 export type TrainerType = "memo" | "algorithm" | "scramble" | "timer";
 export type AlgorithmStatus = "new" | "learning" | "reviewing" | "mastered";
+export type AlgorithmVerificationStatus = "unverified" | "valid" | "invalid";
 export type Penalty = "none" | "+2" | "DNF";
+export type TimerMode = "single" | "multi";
+export type MemoReviewSource = "typed" | "reveal";
 
 export interface MemoPair {
   id: string;
@@ -39,6 +42,9 @@ export interface Algorithm {
   repetitions?: number;
   bestTimeMs?: number;
   lastTimeMs?: number;
+  verificationStatus?: AlgorithmVerificationStatus;
+  verificationMessage?: string;
+  verifiedAlgorithm?: string;
 }
 
 export interface Solve {
@@ -50,12 +56,21 @@ export interface Solve {
   totalTimeMs: number;
   memoTimeMs?: number;
   execTimeMs?: number;
+  timerMode?: TimerMode;
   scramble?: string;
   penalty: Penalty;
   hintUsed?: boolean;
   userMemo?: string;
   correct?: boolean;
   notes?: string;
+}
+
+export interface MemoReviewEvent {
+  id?: number;
+  pairId: string;
+  timestamp: number;
+  correct: boolean;
+  source: MemoReviewSource;
 }
 
 export interface Session {
@@ -80,16 +95,29 @@ export interface MetaEntry {
   value: string | number | boolean;
 }
 
+export function normalizeLegacyTimerSolve(solve: Solve): Solve {
+  if (solve.trainerType !== "timer" || solve.penalty !== "+2") {
+    return solve;
+  }
+  if (!Number.isFinite(solve.totalTimeMs)) {
+    return solve;
+  }
+
+  solve.totalTimeMs = Math.max(0, solve.totalTimeMs - 2000);
+  return solve;
+}
+
 export class BlindCubingDB extends Dexie {
   memoPairs!: EntityTable<MemoPair, "id">;
   algorithms!: EntityTable<Algorithm, "id">;
   solves!: EntityTable<Solve, "id">;
   sessions!: EntityTable<Session, "id">;
   subsets!: EntityTable<TrainingSubset, "id">;
+  memoReviews!: EntityTable<MemoReviewEvent, "id">;
   meta!: EntityTable<MetaEntry, "key">;
 
-  constructor() {
-    super("blind-cubing");
+  constructor(name = "blind-cubing") {
+    super(name);
     this.version(3).stores({
       memoPairs: "id, lastReviewed, nextReviewAt",
       algorithms: "id, method, pieceType, buffer, target, status, lastReviewed, nextReviewAt",
@@ -134,6 +162,30 @@ export class BlindCubingDB extends Dexie {
       solves: "++id, sessionId, trainerType, timestamp, correct, algorithmId",
       sessions: "id, trainerType, lastUsedAt",
       subsets: "id, type, createdAt",
+      meta: "key",
+    });
+    this.version(7)
+      .stores({
+        memoPairs: "id, lastReviewed, nextReviewAt",
+        algorithms: "id, method, pieceType, buffer, target, status, lastReviewed, nextReviewAt",
+        solves: "++id, sessionId, trainerType, timestamp, correct, algorithmId",
+        sessions: "id, trainerType, lastUsedAt",
+        subsets: "id, type, createdAt",
+        meta: "key",
+      })
+      .upgrade((transaction) =>
+        transaction
+          .table("solves")
+          .toCollection()
+          .modify((solve: Solve) => normalizeLegacyTimerSolve(solve)),
+      );
+    this.version(8).stores({
+      memoPairs: "id, lastReviewed, nextReviewAt",
+      algorithms: "id, method, pieceType, buffer, target, status, lastReviewed, nextReviewAt",
+      solves: "++id, sessionId, trainerType, timestamp, correct, algorithmId",
+      sessions: "id, trainerType, lastUsedAt",
+      subsets: "id, type, createdAt",
+      memoReviews: "++id, pairId, timestamp",
       meta: "key",
     });
   }

@@ -16,10 +16,13 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { AlgorithmCsvRow } from "@/lib/csv/algorithm-csv";
-import { parseAlgorithmCsvText, exportAlgorithmCsv } from "@/lib/csv/algorithm-csv";
+import {
+  exportAlgorithmCsv,
+  mergeAlgorithmCsvRows,
+  parseAlgorithmCsvText,
+} from "@/lib/csv/algorithm-csv";
 import { db } from "@/db/database";
 import { toast } from "sonner";
-import { resetReviewState } from "@/lib/algorithms/spaced-repetition";
 
 interface AlgorithmCsvImportDialogProps {
   open: boolean;
@@ -53,37 +56,10 @@ export function AlgorithmCsvImportDialog({ open, onOpenChange }: AlgorithmCsvImp
 
     setImporting(true);
     try {
-      const existingMap = new Map((await db.algorithms.toArray()).map((alg) => [alg.id, alg]));
-
-      const nextRows = rows.map((row) => {
-        const id = `${row.method}:${row.pieceType}:${row.buffer}:${row.target}`;
-        const existing = existingMap.get(id);
-        return {
-          id,
-          method: row.method,
-          pieceType: row.pieceType,
-          buffer: row.buffer,
-          target: row.target,
-          algorithm: row.algorithm,
-          setupMoves: existing?.setupMoves,
-          notes: row.notes ?? existing?.notes ?? "",
-          ...(existing && (row.algorithm === undefined || row.algorithm === existing.algorithm)
-            ? {
-                status: existing.status,
-                lastReviewed: existing.lastReviewed,
-                nextReviewAt: existing.nextReviewAt,
-                easeFactor: existing.easeFactor,
-                interval: existing.interval,
-                repetitions: existing.repetitions,
-                bestTimeMs: existing.bestTimeMs,
-                lastTimeMs: existing.lastTimeMs,
-              }
-            : {
-                ...resetReviewState(),
-                status: "new" as const,
-              }),
-        };
-      });
+      const nextRows = mergeAlgorithmCsvRows(
+        rows,
+        await db.algorithms.toArray(),
+      );
 
       await db.transaction("rw", db.algorithms, async () => {
         if (mode === "replace") {

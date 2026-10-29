@@ -27,7 +27,8 @@ remote database.
 - `src/lib/training/filters.ts`: reusable memo and algorithm filters.
 - `src/pages/`: route-level UI, grouped by feature.
 - `src/components/`: shared UI and dialogs.
-- `src/stores/`: Zustand settings, timer, session, and trainer state.
+- `src/stores/`: Zustand settings, session, and trainer state. The timer FSM
+  lives with the timer feature rather than in a store.
 - `src/lib/`: cube, training, CSV, timer, algorithm, and verification logic.
 - `design/implementation-plan.md`: broader product/design plan. Treat it as
   context, not proof that every planned feature or assumption is current.
@@ -83,10 +84,20 @@ types, routing, or bundling. The build runs `tsc -b` before Vite.
 - `TrainingSubset.items` stores record IDs. A missing active subset means
   “all records”; a selected subset filters by its stored IDs. Keep manager,
   editor, and trainer behavior consistent when changing subset logic.
-- Settings use persisted Zustand state (`blind-cubing-settings`); timer,
-  session, and active trainer selection have separate stores. Check whether a
-  value belongs in persistent settings, IndexedDB, or ephemeral store state
-  before adding it.
+- Built-in “all possible”, “edges”, and “corners” subsets are virtual and
+  read-only. They are derived from `primaryMethod`, `cornerBuffer`, and
+  `edgeBuffer`, use stable IDs so active selections survive settings changes,
+  and must not be persisted, renamed, edited, or deleted. The implicit “All
+  pairs”/“All algorithms” option is also treated as a default set. Pair defaults
+  exclude every sticker on the buffer piece as well as same-letter pairs;
+  algorithm defaults also require the primary method, matching stored buffer,
+  and a target valid for that piece type. Creating a subset may start from the
+  all set, any built-in subset, or a saved custom subset. A starting subset
+  limits the visible rows without preselecting them; filters narrow that scope
+  further before the user selects rows.
+- Settings use persisted Zustand state (`blind-cubing-settings`); session and
+  active trainer selection have separate stores. Check whether a value belongs
+  in persistent settings, IndexedDB, or ephemeral store state before adding it.
 
 ## Training behavior that must remain consistent
 
@@ -111,6 +122,16 @@ types, routing, or bundling. The build runs `tsc -b` before Vite.
 - Keep memo scheduling isolated from algorithm scheduling unless a behavior
   change is explicitly intended. Use and extend the spaced-repetition tests
   for schedule changes.
+- Timer solves store the raw stopwatch time in `totalTimeMs`; `penalty` is
+  stored separately and applied exactly once for display and statistics.
+  Legacy v7 `+2` timer rows had the penalty baked into the time; the migration
+  removes it. Do not bake penalties into newly recorded solves.
+- Timer statistics use the most recent N chronological attempts with WCA
+  best/worst trimming and `DNF = Infinity`. Timer attempts have no WCA
+  inspection: the configured hold duration only arms the start.
+- The timer FSM and rAF display live in `src/lib/timer/`; keep Space/Escape
+  from hijacking form controls, buttons, open dialogs, or open select menus.
+  The timer page must remain fixed-height with only history internals scrolling.
 
 ## UI, imports, and algorithm correctness
 
@@ -122,12 +143,35 @@ types, routing, or bundling. The build runs `tsc -b` before Vite.
   feature-specific duplicate filtering rules.
 - CSV import/export code lives in `src/lib/csv/`; preserve validation and
   user-facing error reporting when changing its formats.
+- Algorithm verification status is 3-Style-only; OP/M2 are unsupported. Seeded
+  3-Style rows matching the audited catalog are trusted valid, while algorithm
+  edits and changed CSV rows reset to unverified. Keep the exact verified
+  algorithm text so stale results cannot show as valid.
 - Algorithm and scramble correctness is domain-sensitive. Before changing
   move parsing, cube state, buffers, or verification, inspect the relevant
   tests in `src/lib/cube/` and `src/lib/verification/`. Preserve support for
   configured buffers and the three solving methods; do not treat a
   syntactically valid move string as proof that an algorithm solves the
   intended target.
+- The scramble trainer is fully settings-driven: read `primaryMethod`,
+  `cornerBuffer`, `edgeBuffer`, and `parityEdgeSwap` from the settings store;
+  do not add page-local method/buffer/parity selectors. Verify only 3-Style;
+  OP/M2 are explicit placeholders. Pass buffers and parity swap explicitly to
+  `buildExpectedLettersFromScramble`. Targets are structured memo paths with
+  separate edges, corners, flips, twists, and parity, and
+  `verifyMemoTarget(submission, method, target)` checks the submitted edges,
+  corners, flips, and twists against the cube state; parity is applied
+  automatically to edge validation and is not a submitted section. 333bf wide
+  turns must be normalized by cube centers before tracing; do not strip
+  suffixes or normalize inside the algorithm validator.
+  Buffer-piece flips/twists and buffer targets are omitted, buffer-entry
+  cycles are invalid, and non-buffer cycles are start-agnostic only at a
+  genuinely unsolved break-in sticker.
+- The 3-Style validator page (`/algorithms/validator`) may test any buffer via
+  the shared `BufferSelect` (labels use `formatStickerLabel`, e.g. `C (UFR)`)
+  and accepts bracket-less commutators/conjugations through
+  `normalizeAlgorithmInput`. Keep validator hints, leaf-move counts, and
+  buffer-aware tests aligned with these behaviors.
 - Keep keyboard controls accessible: avoid hijacking keys while focus is in
   inputs, textareas, selects, buttons, editable content, or dialogs. Preserve
   visible labels and accessible names for interactive controls.

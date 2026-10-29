@@ -1,0 +1,377 @@
+import type { ColumnDef } from "@tanstack/react-table";
+import {
+  Brain,
+  CalendarClock,
+  CircleCheck,
+  Target,
+} from "lucide-react";
+import { useMemo, useState } from "react";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { FilterBuilder } from "@/components/FilterBuilder";
+import {
+  STATS_MEMO_FILTERS,
+  type ActiveFilter,
+} from "@/lib/filters/filter-definitions";
+import type { ReviewStatus } from "@/lib/algorithms/spaced-repetition";
+import {
+  buildMemoActivity,
+  buildMemoCoverage,
+  buildMemoDueForecast,
+  buildMemoMostMissed,
+  buildMemoPairRows,
+  buildMemoStatusBreakdown,
+  summarizeMemoReviews,
+  summarizeMemoSnapshot,
+  type MemoPairKind,
+  type MemoPairRow,
+} from "@/lib/stats/memo-analytics";
+import {
+  formatDueDate,
+  formatPercent,
+} from "@/lib/stats/format";
+import { filterMemoPairRows } from "@/lib/stats/stats-filters";
+import type { StatsRange } from "@/lib/stats/time-range";
+import { useSettingsStore } from "@/stores/settings-store";
+import type { StatsData } from "./stats-data";
+import {
+  Badge,
+  ChartCard,
+  EmptyChart,
+  MetricCard,
+  ProgressBar,
+  SectionHeading,
+} from "./StatsUi";
+import { StatsDataTable } from "./StatsDataTable";
+import {
+  MemoActivityChart,
+  MemoDueChart,
+  MemoStatusList,
+} from "./StatsCharts";
+
+const STATUS_TONES: Record<
+  ReviewStatus,
+  "neutral" | "warning" | "info" | "success"
+> = {
+  new: "neutral",
+  learning: "warning",
+  reviewing: "info",
+  mastered: "success",
+};
+
+const KIND_LABELS: Record<MemoPairKind, string> = {
+  edge: "Edge",
+  corner: "Corner",
+  both: "Edge + corner",
+  other: "Other",
+};
+
+export function MemoTab({
+  data,
+  range,
+  now,
+}: {
+  data: StatsData;
+  range: StatsRange;
+  now: number;
+}) {
+  const cornerBuffer = useSettingsStore((state) => state.cornerBuffer);
+  const edgeBuffer = useSettingsStore((state) => state.edgeBuffer);
+  const [filters, setFilters] = useState<ActiveFilter[]>([]);
+
+  const snapshot = summarizeMemoSnapshot(data.memoPairs, now);
+  const reviewSummary = summarizeMemoReviews(data.memoReviews, range, now);
+  const statusRows = buildMemoStatusBreakdown(data.memoPairs);
+  const activity = buildMemoActivity(data.memoReviews, range, now);
+  const due = buildMemoDueForecast(data.memoPairs, now);
+  const coverage = buildMemoCoverage(
+    data.memoPairs,
+    cornerBuffer,
+    edgeBuffer,
+  );
+  const mostMissed = buildMemoMostMissed(data.memoPairs, 8);
+  const pairRows = buildMemoPairRows(
+    data.memoPairs,
+    data.memoReviews,
+    range,
+    cornerBuffer,
+    edgeBuffer,
+    now,
+  );
+  const filteredRows = filterMemoPairRows(pairRows, filters);
+
+  const columns = useMemo<ColumnDef<MemoPairRow, unknown>[]>(
+    () => [
+      {
+        id: "pair",
+        accessorFn: (row) => `${row.pair.id} ${row.pair.word}`,
+        header: "Pair",
+        cell: ({ row }) => (
+          <span className="truncate block" title={`${row.original.pair.id} ${row.original.pair.word}`}>
+            <span className="font-mono font-medium">
+              {row.original.pair.id}
+            </span>
+            <span className="ml-2 text-muted-foreground">
+              {row.original.pair.word}
+            </span>
+          </span>
+        ),
+      },
+      {
+        accessorKey: "kind",
+        header: "Type",
+        size: 90,
+        cell: ({ row }) => KIND_LABELS[row.original.kind],
+      },
+      {
+        accessorKey: "status",
+        header: "Status",
+        size: 100,
+        cell: ({ row }) => (
+          <Badge tone={STATUS_TONES[row.original.status]}>
+            {row.original.status}
+          </Badge>
+        ),
+      },
+      {
+        accessorKey: "attempts",
+        header: "Reviews",
+        size: 90,
+        cell: ({ row }) => <span className="tabular-nums">{row.original.attempts}</span>,
+      },
+      {
+        accessorKey: "accuracy",
+        header: "Accuracy",
+        size: 95,
+        cell: ({ row }) => <span className="tabular-nums">{formatPercent(row.original.accuracy)}</span>,
+      },
+      {
+        accessorKey: "lifetimeAccuracy",
+        header: "Lifetime",
+        size: 130,
+        cell: ({ row }) => (
+          <span className="tabular-nums">
+            {formatPercent(row.original.lifetimeAccuracy)}
+            <span className="ml-1 text-xs text-muted-foreground">
+              ({row.original.incorrectCount} missed)
+            </span>
+          </span>
+        ),
+      },
+      {
+        accessorKey: "due",
+        header: "Due",
+        size: 110,
+        cell: ({ row }) =>
+          row.original.due ? (
+            <Badge tone="warning">Due</Badge>
+          ) : row.original.nextReviewAt ? (
+            <span className="tabular-nums">{formatDueDate(row.original.nextReviewAt)}</span>
+          ) : (
+            <span className="text-muted-foreground">Not scheduled</span>
+          ),
+      },
+      {
+        accessorKey: "lastReviewed",
+        header: "Last reviewed",
+        size: 120,
+        cell: ({ row }) =>
+          row.original.lastReviewed ? (
+            <span className="tabular-nums">{formatDueDate(row.original.lastReviewed)}</span>
+          ) : (
+            "--"
+          ),
+      },
+    ],
+    [],
+  );
+
+  if (data.memoPairs.length === 0) {
+    return (
+      <ChartCard
+        title="No memo pairs yet"
+        description="Create memo pairs before collecting review analytics."
+      >
+        <EmptyChart message="Memo pair statistics will appear here." icon={Brain} />
+      </ChartCard>
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <MetricCard
+          label="Due now"
+          value={String(snapshot.dueNow)}
+          icon={CalendarClock}
+          hint={`${snapshot.dueSoon} due within 7 days`}
+        />
+        <MetricCard
+          label="Reviews in range"
+          value={String(reviewSummary.current.total)}
+          icon={Brain}
+          hint={`${reviewSummary.current.uniquePairs} unique pairs · ${reviewSummary.current.reveals} reveals`}
+        />
+        <MetricCard
+          label="Range accuracy"
+          value={formatPercent(reviewSummary.current.accuracy)}
+          icon={Target}
+          hint={
+            reviewSummary.previous
+              ? `Previous period ${formatPercent(reviewSummary.previous.accuracy)}`
+              : "Previous period unavailable"
+          }
+        />
+        <MetricCard
+          label="Lifetime accuracy"
+          value={formatPercent(snapshot.lifetimeAccuracy)}
+          icon={CircleCheck}
+          hint={`${snapshot.lifetimeCorrect} correct · ${snapshot.lifetimeIncorrect} missed`}
+        />
+        <MetricCard
+          label="Mastered"
+          value={formatPercent(snapshot.masteredRate)}
+          hint={`${snapshot.newCount} new pairs`}
+        />
+        <MetricCard
+          label="Practiced pairs"
+          value={`${snapshot.reviewed} / ${snapshot.total}`}
+          hint="At least one lifetime review"
+        />
+        <MetricCard
+          label="Edge coverage"
+          value={formatPercent(coverage.edge.rate, 1)}
+          hint={`${coverage.edge.trained} of ${coverage.edge.total} possible`}
+        />
+        <MetricCard
+          label="Corner coverage"
+          value={formatPercent(coverage.corner.rate, 1)}
+          hint={`${coverage.corner.trained} of ${coverage.corner.total} possible`}
+        />
+      </div>
+
+      <div className="grid gap-4 xl:grid-cols-3">
+        <ChartCard
+          title="Review activity"
+          description="Correct and missed reviews with accuracy per period."
+          className="xl:col-span-2"
+        >
+          {activity.points.some((point) => point.total > 0) ? (
+            <MemoActivityChart points={activity.points} />
+          ) : (
+            <EmptyChart
+              message="No memo reviews recorded in this range."
+              icon={Brain}
+            />
+          )}
+        </ChartCard>
+        <ChartCard
+          title="Due forecast"
+          description={`${due.overdue} overdue · current buffers ${cornerBuffer} corner / ${edgeBuffer} edge.`}
+        >
+          <MemoDueChart days={due.days} />
+        </ChartCard>
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-3">
+        <Card className="flex flex-col justify-between">
+          <div>
+            <CardHeader className="p-4 pb-2">
+              <CardTitle className="text-sm">Status breakdown</CardTitle>
+            </CardHeader>
+            <CardContent className="p-4 pt-2">
+              <MemoStatusList rows={statusRows} />
+            </CardContent>
+          </div>
+        </Card>
+        <Card className="flex flex-col justify-between">
+          <div>
+            <CardHeader className="p-4 pb-2">
+              <CardTitle className="text-sm">Pair coverage</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4 p-4 pt-2 text-sm">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span>Edges</span>
+                  <span className="text-muted-foreground tabular-nums">
+                    {coverage.edge.trained} / {coverage.edge.total}
+                  </span>
+                </div>
+                <ProgressBar value={coverage.edge.rate} />
+              </div>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span>Corners</span>
+                  <span className="text-muted-foreground tabular-nums">
+                    {coverage.corner.trained} / {coverage.corner.total}
+                  </span>
+                </div>
+                <ProgressBar value={coverage.corner.rate} />
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Coverage uses the buffer pieces from Settings and counts pairs
+                with at least one lifetime review.
+              </p>
+            </CardContent>
+          </div>
+        </Card>
+        <Card className="flex flex-col justify-between">
+          <div>
+            <CardHeader className="p-4 pb-2">
+              <CardTitle className="text-sm">Most missed pairs</CardTitle>
+            </CardHeader>
+            <CardContent className="p-4 pt-2">
+              {mostMissed.length > 0 ? (
+                <div className="space-y-1">
+                  {mostMissed.map((row) => (
+                    <div
+                      key={row.pair.id}
+                      className="flex items-center justify-between gap-3 border-b py-1.5 text-sm last:border-0"
+                    >
+                      <span className="min-w-0 truncate">
+                        <span className="font-mono font-medium">{row.pair.id}</span>{" "}
+                        <span className="text-muted-foreground">
+                          {row.pair.word}
+                        </span>
+                      </span>
+                      <span className="shrink-0 text-right text-muted-foreground tabular-nums">
+                        {row.incorrectCount} · {formatPercent(row.accuracy)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="py-6 text-center text-sm text-muted-foreground">
+                  No missed pairs yet.
+                </p>
+              )}
+            </CardContent>
+          </div>
+        </Card>
+      </div>
+
+      <div className="space-y-3">
+        <SectionHeading
+          title="Pair performance"
+          description="Review counts, accuracy, and scheduled review status."
+        />
+
+        <StatsDataTable
+          data={filteredRows}
+          columns={columns}
+          initialSorting={[{ id: "lastReviewed", desc: true }]}
+          emptyMessage="No pairs match these filters."
+          tableHeight="h-[400px]"
+          totalCount={pairRows.length}
+          toolbar={
+            <FilterBuilder
+              availableFilters={STATS_MEMO_FILTERS}
+              value={filters}
+              onChange={setFilters}
+              placeholder="Add filter"
+            />
+          }
+        />
+      </div>
+    </div>
+  );
+}

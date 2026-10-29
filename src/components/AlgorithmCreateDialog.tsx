@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
-import { DEFAULT_BUFFERS, parseSpeffzLetter, SPEFFZ_LETTERS } from "@/lib/cube/speffz";
+import { BufferSelect } from "@/components/BufferSelect";
+import { DEFAULT_BUFFERS, parseSpeffzLetter, type SpeffzLetter } from "@/lib/cube/speffz";
 import { db } from "@/db/database";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -29,7 +30,7 @@ export function AlgorithmCreateDialog({ open, onOpenChange }: AlgorithmCreateDia
   const [target, setTarget] = useState("");
   const [method, setMethod] = useState<"op" | "m2" | "3style">("3style");
   const [pieceType, setPieceType] = useState<"corner" | "edge">("corner");
-  const [buffer, setBuffer] = useState<string>(DEFAULT_BUFFERS["3style"].corner);
+  const [buffer, setBuffer] = useState<SpeffzLetter>(DEFAULT_BUFFERS["3style"].corner);
   const [algorithm, setAlgorithm] = useState("");
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
@@ -82,6 +83,9 @@ export function AlgorithmCreateDialog({ open, onOpenChange }: AlgorithmCreateDia
         target: trimmedTarget,
         algorithm: trimmedAlgorithm,
         notes: trimmedNotes,
+        ...(method === "3style"
+          ? { verificationStatus: "unverified" as const }
+          : {}),
         ...resetReviewState(),
         status: "new",
       });
@@ -172,18 +176,12 @@ export function AlgorithmCreateDialog({ open, onOpenChange }: AlgorithmCreateDia
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="space-y-1 text-sm font-medium">
               Buffer
-              <Select value={buffer} onValueChange={(value) => setBuffer(value)}>
-                <SelectTrigger>
-                  <SelectValue placeholder="Buffer" />
-                </SelectTrigger>
-                <SelectContent>
-                  {SPEFFZ_LETTERS.map((letter) => (
-                    <SelectItem key={letter} value={letter}>
-                      {letter}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <BufferSelect
+                pieceType={pieceType}
+                value={buffer}
+                onChange={setBuffer}
+                ariaLabel="Buffer"
+              />
             </label>
             <label className="space-y-1 text-sm font-medium">
               Target

@@ -1,4 +1,5 @@
 import type { Algorithm } from "@/db/database";
+import { resetReviewState } from "@/lib/algorithms/spaced-repetition";
 
 export interface AlgorithmCsvRow {
   target: string;
@@ -10,6 +11,52 @@ export interface AlgorithmCsvRow {
 }
 
 const HEADERS = ["target", "method", "pieceType", "buffer", "algorithm", "notes"] as const;
+
+export function mergeAlgorithmCsvRows(
+  rows: AlgorithmCsvRow[],
+  existingAlgorithms: Algorithm[],
+): Algorithm[] {
+  const existingMap = new Map(
+    existingAlgorithms.map((algorithm) => [algorithm.id, algorithm]),
+  );
+
+  return rows.map((row) => {
+    const id = `${row.method}:${row.pieceType}:${row.buffer}:${row.target}`;
+    const existing = existingMap.get(id);
+    const preserveExisting =
+      existing !== undefined &&
+      (row.algorithm === undefined || row.algorithm === existing.algorithm);
+
+    return {
+      id,
+      method: row.method,
+      pieceType: row.pieceType,
+      buffer: row.buffer,
+      target: row.target,
+      algorithm: row.algorithm,
+      setupMoves: existing?.setupMoves,
+      notes: row.notes ?? existing?.notes ?? "",
+      ...(preserveExisting
+        ? {
+            status: existing.status,
+            lastReviewed: existing.lastReviewed,
+            nextReviewAt: existing.nextReviewAt,
+            easeFactor: existing.easeFactor,
+            interval: existing.interval,
+            repetitions: existing.repetitions,
+            bestTimeMs: existing.bestTimeMs,
+            lastTimeMs: existing.lastTimeMs,
+            verificationStatus: existing.verificationStatus,
+            verificationMessage: existing.verificationMessage,
+            verifiedAlgorithm: existing.verifiedAlgorithm,
+          }
+        : {
+            ...resetReviewState(),
+            status: "new" as const,
+          }),
+    };
+  });
+}
 
 export function exportAlgorithmCsv(algorithms: Algorithm[]): string {
   const rows = algorithms.map((alg) => ({

@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { get3x3x3Puzzle, patternForAlg, solvedPattern } from "./model";
+import {
+  get3x3x3Puzzle,
+  normalize3x3x3Orientation,
+  patternForAlg,
+  solvedPattern,
+} from "./model";
 
 describe("3x3x3 puzzle model", () => {
   it("loads the cubing.js kpuzzle with the expected orbits", async () => {
@@ -37,5 +42,34 @@ describe("3x3x3 puzzle model", () => {
     const six = await patternForAlg("(R U R' U')6");
 
     expect(six.isIdentical(solved)).toBe(true);
+  });
+
+  it("normalizes whole-cube rotations back to white-top/green-front", async () => {
+    const solved = await solvedPattern();
+    const rotated = await patternForAlg("x y' z");
+    const normalized = await normalize3x3x3Orientation(rotated);
+
+    expect(normalized.patternData.CENTERS).toEqual(
+      solved.patternData.CENTERS,
+    );
+    expect(normalized.isIdentical(solved)).toBe(true);
+  });
+
+  it("undoes an appended whole-cube rotation", async () => {
+    const afterRU = await patternForAlg("R U");
+    const withRotation = await patternForAlg("R U x' y");
+    const normalized = await normalize3x3x3Orientation(withRotation);
+
+    expect(normalized.isIdentical(afterRU)).toBe(true);
+  });
+
+  it("normalizes wide-move orientation scrambles", async () => {
+    const solved = await solvedPattern();
+    const wideScramble = await patternForAlg("R U Rw Fw' Dw2");
+    const normalized = await normalize3x3x3Orientation(wideScramble);
+
+    expect(normalized.patternData.CENTERS).toEqual(
+      solved.patternData.CENTERS,
+    );
   });
 });

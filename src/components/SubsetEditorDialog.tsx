@@ -1,12 +1,15 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { filterAlgorithms, filterMemoPairs } from "@/lib/training/filters";
 import type { Algorithm, MemoPair } from "@/db/database";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { FilterBuilder } from "@/components/FilterBuilder";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { activeFiltersToMemoFilters, activeFiltersToAlgorithmFilters, getFiltersForType } from "@/lib/filters/filter-definitions";
 import type { ActiveFilter } from "@/lib/filters/filter-definitions";
+
+const ALL_ITEMS_START = "__all__";
 
 interface SubsetItem {
   id: string;
@@ -19,6 +22,14 @@ interface SubsetItem {
   algorithm?: string;
   notes?: string;
   status?: string;
+  verificationStatus?: string;
+  verifiedAlgorithm?: string;
+}
+
+interface StartingSubset {
+  id: string;
+  name: string;
+  items: readonly string[];
 }
 
 interface SubsetEditorDialogProps {
@@ -27,6 +38,7 @@ interface SubsetEditorDialogProps {
   mode: "create" | "edit";
   type: "memo" | "algorithm";
   items: SubsetItem[];
+  startingSubsets?: readonly StartingSubset[];
   initialName: string;
   initialSelectedIds: string[];
   onSave: (name: string, selectedIds: string[]) => Promise<void>;
@@ -38,23 +50,40 @@ export function SubsetEditorDialog({
   mode,
   type,
   items,
+  startingSubsets = [],
   initialName,
   initialSelectedIds,
   onSave,
 }: SubsetEditorDialogProps) {
   const [name, setName] = useState(initialName);
   const [selectedIds, setSelectedIds] = useState(() => new Set(initialSelectedIds));
+  const [startingSubsetId, setStartingSubsetId] = useState(ALL_ITEMS_START);
   const [saving, setSaving] = useState(false);
   const [filters, setFilters] = useState<ActiveFilter[]>([]);
+  const wasOpen = useRef(false);
 
   const availableFilters = useMemo(() => getFiltersForType(type), [type]);
 
   useEffect(() => {
-    if (!open) return;
-    setName(initialName);
-    setSelectedIds(new Set(initialSelectedIds));
-    setFilters([]);
+    if (open && !wasOpen.current) {
+      setName(initialName);
+      setSelectedIds(new Set(initialSelectedIds));
+      setStartingSubsetId(ALL_ITEMS_START);
+      setFilters([]);
+    }
+    wasOpen.current = open;
   }, [open, initialName, initialSelectedIds]);
+
+  const startingSubsetIds = useMemo(() => {
+    if (startingSubsetId === ALL_ITEMS_START) return null;
+    const subset = startingSubsets.find((item) => item.id === startingSubsetId);
+    return new Set(subset?.items ?? []);
+  }, [startingSubsetId, startingSubsets]);
+
+  const scopedItems = useMemo(() => {
+    if (!startingSubsetIds) return items;
+    return items.filter((item) => startingSubsetIds.has(item.id));
+  }, [items, startingSubsetIds]);
 
   const filterObj = useMemo(() => {
     if (type === "memo") {
@@ -64,10 +93,10 @@ export function SubsetEditorDialog({
   }, [filters, type]);
 
   const visibleItems = useMemo(() => {
-    let filtered = items;
+    let filtered = scopedItems;
     if (type === "memo") {
       filtered = filterMemoPairs(
-        items as unknown as MemoPair[],
+        scopedItems as unknown as MemoPair[],
         filterObj as {
           pair?: string;
           firstLetter?: string;
@@ -78,7 +107,7 @@ export function SubsetEditorDialog({
         }
       ) as unknown as SubsetItem[];
     } else {
-      const algorithmItems = items.map(item => ({
+      const algorithmItems = scopedItems.map(item => ({
         ...item,
         target: item.label,
         method: item.methodCode?.toLowerCase(),
@@ -87,6 +116,8 @@ export function SubsetEditorDialog({
         buffer: item.buffer,
         algorithm: item.algorithm,
         notes: item.notes,
+        verificationStatus: item.verificationStatus,
+        verifiedAlgorithm: item.verifiedAlgorithm,
       }));
       filtered = filterAlgorithms(
         algorithmItems as unknown as Algorithm[],
@@ -100,11 +131,12 @@ export function SubsetEditorDialog({
           method?: string;
           pieceType?: string;
           status?: string;
+          verification?: string;
         }
       ) as unknown as SubsetItem[];
     }
     return filtered;
-  }, [items, filterObj, type]);
+  }, [filterObj, scopedItems, type]);
 
   const toggleItem = (id: string) => {
     setSelectedIds((current) => {
@@ -113,6 +145,11 @@ export function SubsetEditorDialog({
       else next.add(id);
       return next;
     });
+  };
+
+  const applyStartingSubset = (value: string) => {
+    setStartingSubsetId(value);
+    setSelectedIds(new Set());
   };
 
   const visibleIds = visibleItems.map((item) => item.id);
@@ -146,22 +183,47 @@ export function SubsetEditorDialog({
         <DialogHeader>
           <DialogTitle>{mode === "create" ? "Create" : "Edit"} {type === "memo" ? "memo" : "algorithm"} subset</DialogTitle>
           <DialogDescription>
-            Search the full list and choose which items belong to this subset.
+            {mode === "create"
+              ? "Choose a starting subset to narrow the list, then filter and select items."
+              : "Search the full list and choose which items belong to this subset."}
           </DialogDescription>
         </DialogHeader>
 
         <form className="flex min-h-0 flex-1 flex-col gap-4" onSubmit={handleSubmit}>
-          <label className="space-y-1 text-sm font-medium">
-            Subset name
-            <Input
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              placeholder={type === "memo" ? "e.g. First-letter A" : "e.g. U-layer corners"}
-              aria-label="Subset name"
-              required
-              maxLength={80}
-            />
-          </label>
+          <div className={mode === "create" ? "grid gap-3 sm:grid-cols-2" : ""}>
+            <label className="space-y-1 text-sm font-medium">
+              Subset name
+              <Input
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                placeholder={type === "memo" ? "e.g. First-letter A" : "e.g. U-layer corners"}
+                aria-label="Subset name"
+                required
+                maxLength={80}
+              />
+            </label>
+
+            {mode === "create" && (
+              <div className="space-y-1 text-sm font-medium">
+                <span>Start from subset</span>
+                <Select value={startingSubsetId} onValueChange={applyStartingSubset}>
+                  <SelectTrigger aria-label="Start from subset">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={ALL_ITEMS_START}>
+                      All {type === "memo" ? "pairs" : "algorithms"}
+                    </SelectItem>
+                    {startingSubsets.map((subset) => (
+                      <SelectItem key={subset.id} value={subset.id}>
+                        {subset.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+          </div>
 
           <FilterBuilder
             availableFilters={availableFilters}

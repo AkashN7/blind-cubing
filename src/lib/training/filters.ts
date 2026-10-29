@@ -1,4 +1,5 @@
 import type { Algorithm, MemoPair } from "@/db/database";
+import { getAlgorithmVerificationState } from "@/lib/algorithms/algorithm-verification-state";
 
 export interface MemoPairFilters {
   pair?: string;
@@ -19,6 +20,7 @@ export interface AlgorithmFilters {
   method?: string;
   pieceType?: string;
   status?: string;
+  verification?: string;
 }
 
 export function filterMemoPairs(pairs: MemoPair[], filters: MemoPairFilters): MemoPair[] {
@@ -53,6 +55,7 @@ export function filterAlgorithms(
   const method = filters.method?.trim().toLowerCase() ?? "";
   const pieceType = filters.pieceType?.trim().toLowerCase() ?? "";
   const status = filters.status?.trim().toLowerCase() ?? "";
+  const verification = filters.verification?.trim().toLowerCase() ?? "";
 
   return algorithms.filter((algorithm: Algorithm & { method?: string; pieceType?: string; status?: string }) => {
     const algoMethod = (algorithm.method ?? "").toLowerCase();
@@ -62,6 +65,7 @@ export function filterAlgorithms(
     const algoAlgorithm = (algorithm.algorithm ?? "").toLowerCase();
     const algoBuffer = (algorithm.buffer ?? "").toLowerCase();
     const algoNotes = (algorithm.notes ?? "").toLowerCase();
+    const algoVerification = getAlgorithmVerificationState(algorithm);
 
     return (!subsetIds || subsetIds.has(algorithm.id))
       && (!target || algoTarget.includes(target))
@@ -72,6 +76,7 @@ export function filterAlgorithms(
       && (!notes || algoNotes.includes(notes))
       && (!method || algoMethod === method)
       && (!pieceType || algoPieceType === pieceType)
-      && (!status || algoStatus === status);
+      && (!status || algoStatus === status)
+      && (!verification || algoVerification === verification);
   });
 }

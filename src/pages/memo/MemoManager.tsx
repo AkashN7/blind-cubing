@@ -23,7 +23,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { db, type MemoPair } from "@/db/database";
-import { useMemoPairs, useSubsets } from "@/db/hooks";
+import { useMemoPairs, useResolvedMemoSubsets } from "@/db/hooks";
 import { exportMemoCsv, type MemoCsvRow } from "@/lib/csv/memo-csv";
 import {
   formatReviewDue,
@@ -38,8 +38,11 @@ const EMPTY_SUBSET_IDS: string[] = [];
 export function MemoManager() {
   const memoPairs = useMemoPairs();
   const pairs = useMemo(() => memoPairs ?? [], [memoPairs]);
-  const subsetQuery = useSubsets("memo");
-  const subsets = useMemo(() => subsetQuery ?? [], [subsetQuery]);
+  const {
+    subsets,
+    defaultSubsets,
+    loaded: subsetsLoaded,
+  } = useResolvedMemoSubsets(pairs);
   const activeSubsetId = useTrainerStore((state) => state.activeSubsetId);
   const setActiveSubsetId = useTrainerStore((state) => state.setActiveSubsetId);
   const [csvDialogOpen, setCsvDialogOpen] = useState(false);
@@ -60,10 +63,10 @@ export function MemoManager() {
   }, [pairs]);
 
   useEffect(() => {
-    if (activeSubsetId && subsetQuery && !subsets.some((item) => item.id === activeSubsetId)) {
+    if (activeSubsetId && subsetsLoaded && !activeSubset) {
       setActiveSubsetId(null);
     }
-  }, [activeSubsetId, setActiveSubsetId, subsetQuery, subsets]);
+  }, [activeSubset, activeSubsetId, setActiveSubsetId, subsetsLoaded]);
 
   const pairsInActiveSubset = useMemo(() => {
     if (!activeSubset) return pairs;
@@ -94,10 +97,12 @@ export function MemoManager() {
   };
 
   const saveSubset = async (name: string, selectedIds: string[]) => {
+    if (subsetEditorMode === "edit" && activeSubset?.builtIn) return;
+
     try {
       const normalizedName = name.trim().toLocaleLowerCase();
       const currentSubsets = await db.subsets.where("type").equals("memo").toArray();
-      const duplicate = currentSubsets.find(
+      const duplicate = [...defaultSubsets, ...currentSubsets].find(
         (subset) =>
           subset.id !== (subsetEditorMode === "edit" ? activeSubset?.id : undefined) &&
           subset.name.trim().toLocaleLowerCase() === normalizedName,
@@ -135,7 +140,8 @@ export function MemoManager() {
 
   const deleteSubset = async (id: string) => {
     const subset = subsets.find((item) => item.id === id);
-    if (!window.confirm(`Delete subset “${subset?.name ?? id}”? This cannot be undone.`)) return;
+    if (!subset || subset.builtIn) return;
+    if (!window.confirm(`Delete subset “${subset.name}”? This cannot be undone.`)) return;
     try {
       await db.subsets.delete(id);
       if (activeSubsetId === id) setActiveSubsetId(null);
@@ -148,19 +154,29 @@ export function MemoManager() {
   const deletePair = async (id: string) => {
     if (!window.confirm(`Delete letter pair ${id}? This cannot be undone.`)) return;
     try {
-      await db.transaction("rw", db.memoPairs, db.subsets, async () => {
-        await db.memoPairs.delete(id);
-        const memoSubsets = await db.subsets.where("type").equals("memo").toArray();
-        await Promise.all(
-          memoSubsets
-            .filter((subset) => subset.items.includes(id))
-            .map((subset) =>
-              db.subsets.update(subset.id, {
-                items: subset.items.filter((item) => item !== id),
-              }),
-            ),
-        );
-      });
+      await db.transaction(
+        "rw",
+        db.memoPairs,
+        db.memoReviews,
+        db.subsets,
+        async () => {
+          await db.memoPairs.delete(id);
+          await db.memoReviews.where("pairId").equals(id).delete();
+          const memoSubsets = await db.subsets
+            .where("type")
+            .equals("memo")
+            .toArray();
+          await Promise.all(
+            memoSubsets
+              .filter((subset) => subset.items.includes(id))
+              .map((subset) =>
+                db.subsets.update(subset.id, {
+                  items: subset.items.filter((item) => item !== id),
+                }),
+              ),
+          );
+        },
+      );
       toast.success(`Deleted letter pair ${id}`);
     } catch {
       toast.error(`Could not delete letter pair ${id}.`);
@@ -191,9 +207,10 @@ export function MemoManager() {
       } satisfies MemoPair;
     });
 
-    await db.transaction("rw", db.memoPairs, async () => {
+    await db.transaction("rw", db.memoPairs, db.memoReviews, async () => {
       if (mode === "replace") {
         await db.memoPairs.clear();
+        await db.memoReviews.clear();
       }
       await db.memoPairs.bulkPut(nextRows);
     });
@@ -220,8 +237,8 @@ export function MemoManager() {
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
+    <div className="flex flex-1 flex-col gap-4 sm:gap-6">
+      <div className="flex shrink-0 flex-col gap-3 md:flex-row md:items-end md:justify-between">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Memo manager</h1>
           <p className="text-sm text-muted-foreground">
@@ -236,19 +253,26 @@ export function MemoManager() {
         </div>
       </div>
 
-      <Card>
-        <CardHeader>
+      <Card className="flex flex-1 flex-col">
+        <CardHeader className="shrink-0 p-4 sm:p-6">
           <CardTitle>Browse and edit</CardTitle>
           <CardDescription>
             {visiblePairs.length} results in {activeSubset?.name ?? "all pairs"}.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-4">
+        <CardContent className="flex flex-1 flex-col gap-3 p-4 pt-0 sm:gap-4 sm:p-6 sm:pt-0">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
             <div className="min-w-0 flex-1 space-y-1">
-              <label className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                Active subset
-              </label>
+              <div className="flex items-center gap-2">
+                <label className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                  Active subset
+                </label>
+                {(!activeSubsetId || activeSubset?.builtIn) && (
+                  <span className="rounded-full border px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+                    Default
+                  </span>
+                )}
+              </div>
               <Select
                 value={activeSubsetId ?? "all"}
                 onValueChange={(value) => setActiveSubsetId(value === "all" ? null : value)}
@@ -281,7 +305,12 @@ export function MemoManager() {
               <Button
                 type="button"
                 variant="outline"
-                disabled={!activeSubset}
+                disabled={!activeSubset || activeSubset.builtIn}
+                title={
+                  activeSubset?.builtIn
+                    ? "Default subsets cannot be edited."
+                    : undefined
+                }
                 onClick={() => {
                   setSubsetEditorMode("edit");
                   setSubsetEditorOpen(true);
@@ -289,7 +318,7 @@ export function MemoManager() {
               >
                 Edit current subset
               </Button>
-              {activeSubset && (
+              {activeSubset && !activeSubset.builtIn && (
                 <Button
                   type="button"
                   variant="destructive"
@@ -322,9 +351,8 @@ export function MemoManager() {
             </Button>
           </div>
 
-          <div className="overflow-hidden rounded-md border">
-            <div className="max-h-[70vh] overflow-auto">
-              <table className="min-w-full border-collapse text-sm">
+          <div className="min-h-32 flex-1 overflow-auto rounded-md border [contain:size]">
+            <table className="min-w-full border-collapse text-sm">
                 <thead className="sticky top-0 z-10 bg-muted text-left text-xs uppercase tracking-wide text-muted-foreground">
                   <tr>
                     <th className="px-3 py-2 align-middle">Pair</th>
@@ -385,7 +413,6 @@ export function MemoManager() {
                   ))}
                 </tbody>
               </table>
-            </div>
           </div>
 
           {visiblePairs.length === 0 && (
@@ -402,6 +429,7 @@ export function MemoManager() {
         mode={subsetEditorMode}
         type="memo"
         items={subsetItems}
+        startingSubsets={subsets}
         initialName={subsetEditorMode === "edit" ? activeSubset?.name ?? "" : ""}
         initialSelectedIds={
           subsetEditorMode === "edit"

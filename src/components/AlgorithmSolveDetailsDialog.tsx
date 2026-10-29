@@ -19,6 +19,7 @@ interface AlgorithmSolveDetailsDialogProps {
   algorithm: Algorithm | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  readOnly?: boolean;
 }
 
 export function AlgorithmSolveDetailsDialog({
@@ -26,6 +27,7 @@ export function AlgorithmSolveDetailsDialog({
   algorithm,
   open,
   onOpenChange,
+  readOnly = false,
 }: AlgorithmSolveDetailsDialogProps) {
   const [deleting, setDeleting] = useState(false);
 
@@ -56,6 +58,7 @@ export function AlgorithmSolveDetailsDialog({
           <DialogDescription>
             {solve?.hintUsed ? "Timed with a hint revealed" : "Timed execution"} recorded during
             this session.
+            {readOnly && " Shown read-only from Statistics."}
           </DialogDescription>
         </DialogHeader>
 
@@ -87,15 +90,25 @@ export function AlgorithmSolveDetailsDialog({
             )}
 
             <div className="flex justify-end gap-2">
-              <Button
-                type="button"
-                variant="destructive"
-                disabled={deleting}
-                onClick={() => void handleDelete()}
-              >
-                <Trash2 className="size-4" />
-                Delete attempt
-              </Button>
+              {readOnly ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => onOpenChange(false)}
+                >
+                  Close
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="destructive"
+                  disabled={deleting}
+                  onClick={() => void handleDelete()}
+                >
+                  <Trash2 className="size-4" />
+                  Delete attempt
+                </Button>
+              )}
             </div>
           </div>
         )}

@@ -325,7 +325,7 @@ interface TrainingSubset {
 - **Inline Editing**: Users can edit any algorithm's notation
 - **CSV Import/Export**: Same pattern as memo words. Columns: `target, algorithm, setup_moves, notes`
 - **Subset Creation**: Same selection + subset workflow as memo manager
-- **Algorithm Verification Tool**: Allows users to run algorithms through the programmatic verification engine (parsing commutator notation via `cubing/alg`) to guarantee they perform the correct 3-cycle or 2-cycle for the selected buffer/targets.
+- **Verification**: 3-Style algorithms show verified/unverified/invalid state. Seeded audited catalog rows are trusted; edits and CSV changes reset verification. OP/M2 are unsupported. Use the dedicated validator page for arbitrary buffers and bracket-less commutator input.
 
 ---
 
@@ -381,136 +381,58 @@ interface TrainingSubset {
 
 ### Feature 5: Scramble Trainer (`/scramble-trainer`)
 
-**Purpose**: Given a scramble, the user determines the complete memo (edge pairs, corner pairs, edge flips, corner twists) and the system verifies correctness through cube state simulation.
-
-#### UI Layout
-```
-┌─────────────────────────────────────────────────────────┐
-│  Scramble Trainer                                       │
-├─────────────────────────────────────────────────────────┤
-│  Method: [M2/OP ▾]    ⏱ Timer: [On | Off]              │
-│  Buffer — Edges: [DF (U) ▾]  Corners: [UBL (A) ▾]      │
-├─────────────────────────────────────────────────────────┤
-│                                                         │
-│  Scramble:                                              │
-│  ┌─────────────────────────────────────────────────────┐│
-│  │ R U2 F' L D2 B R2 U L' F2 D R' B2 U2 F L2 D' R   ││
-│  │                                                     ││
-│  │       [🎲 New Scramble]  [📋 Copy]                  ││
-│  └─────────────────────────────────────────────────────┘│
-│                                                         │
-│  ⏱ 1:23.45                      [Split: Memo → Exec]   │
-│                                                         │
-│  Your Memo:                                             │
-│  ┌────────────────────────────────────────┐              │
-│  │ Edges:    [________________________]  │              │
-│  │ Corners:  [________________________]  │              │
-│  │ Edge flips:    [____]                 │              │
-│  │ Corner twists: [____]                 │              │
-│  │ Parity: [Yes ○ | No ○]               │              │
-│  └────────────────────────────────────────┘              │
-│                                                         │
-│                    [✅ Submit & Verify]                  │
-│                                                         │
-├─────────────────────────────────────────────────────────┤
-│  ┌─ Result ────────────────────────────────────────────┐│
-│  │ ✅ EDGES CORRECT                                    ││
-│  │ ❌ CORNERS: Target #3 incorrect                     ││
-│  │    You entered: K (FDR)                             ││
-│  │    Expected piece at that position: P (RDF)         ││
-│  │    (You traced the wrong sticker of the FDR/RDF     ││
-│  │     corner piece)                                   ││
-│  │ ⚠️ PARITY: You marked No, but parity exists         ││
-│  │                                                     ││
-│  │ [Show Full Solution] [▶ Animate Cycles on Cube]     ││
-│  └─────────────────────────────────────────────────────┘│
-└─────────────────────────────────────────────────────────┘
-```
-
-#### Verification Engine Architecture
-```mermaid
-flowchart LR
-    A["Scramble String"] --> B["Parse & Apply\nto Virtual Cube"]
-    B --> C["Scrambled CubeState\n(ep, eo, cp, co)"]
-    
-    D["User's Edge Memo"] --> E["Convert Letters\nto 2-cycles or 3-cycles"]
-    F["User's Corner Memo"] --> E
-    G["Flips & Twists"] --> E
-    H["Parity Flag"] --> E
-    
-    E --> I["Apply User Cycles\nto Scrambled State"]
-    C --> I
-    
-    I --> J{"Cube Solved?"}
-    J -->|Yes| K["✅ All Correct"]
-    J -->|No| L["Diagnostic Analyzer"]
-    L --> M["Pinpoint errors:\n• Wrong target\n• Missed flip/twist\n• Parity omission\n• Cycle break error"]
-```
+**Purpose**: Given a scramble, build the complete 3BLD memo (edges, corners, flips, twists, and parity) and verify the user's sectioned answer against the simulated cube state.
 
 #### Key Behaviors
-- **Scramble Generation**: Official WCA random-state 333bf scrambles via `cubing.js` (`randomScrambleForEvent("333bf")`) with a random-move fallback. Minimum 18 moves
-- **Input Format**: Space-separated letters (e.g., `MC PB KE SD` for edges). The system parses letter pairs based on the selected method
-- **Multi-Phase Timer**: Optional. Split between memo phase and execution/input phase. User presses a key to mark the split
-- **Detailed Diagnostics**: On submission, the verification engine:
-  1. Applies the scramble to a virtual cube
-  2. Converts the user's letter sequence into permutation cycles (method-aware: 2-cycles for OP/M2, 3-cycles for 3-Style)
-  3. Applies user's cycles + flips/twists + parity to the scrambled cube
-  4. Checks if the result equals the solved state
-  5. If not solved, analyzes residual misplacements to generate specific error messages
-- **Show Full Solution**: Reveals one valid complete memo for the scramble (traced by the engine)
-- **Animate Cycles**: Opens a `<twisty-player>` showing each cycle animated on the 3D cube
+- **Settings-driven context**: Read `primaryMethod`, `cornerBuffer`, `edgeBuffer`, and `parityEdgeSwap` from Settings. Do not add page-local method, buffer, or parity selectors.
+- **Scramble generation**: Use official WCA random-state 333bf scrambles via `cubing.js` with a random-move fallback. Normalize wide turns by cube centers before tracing.
+- **Structured target**: Build separate edges, corners, flips, twists, and parity from `buildExpectedLettersFromScramble`. Buffer-piece flips/twists and buffer targets are omitted; buffer-entry cycles are invalid; non-buffer cycles are start-agnostic only at a genuinely unsolved break-in sticker.
+- **Sectioned input**: Enter edges, corners, flips, and twists separately. Parity is applied automatically to edge validation and is not a submitted section.
+- **Verification**: 3-Style memo is verified with `verifyMemoTarget`. OP and M2 are explicit placeholders rather than fake validation.
+- **Reveal**: Show or hide the full expected memo, including the parity edge swap, from the current scramble.
+- **Keyboard**: Preserve form-control focus and accessible labels while supporting the reveal shortcut.
 
 ---
 
 ### Feature 6: Full Solve Timer (`/timer`)
 
-**Purpose**: A csTimer-style timer for full blindfolded solve practice.
+**Purpose**: A focused, fixed-height 3BLD timer for full blindfolded solve practice, with persistent sessions, memo/execution splits, and post-solve penalty/notes details.
 
 #### UI Layout
+
+The page is a fixed-height split cockpit. It must not scroll as a page; only the solve history list scrolls internally. On smaller screens the history moves into a drawer while the timer, scramble, controls, and compact stats stay visible.
+
 ```
-┌─────────────────────────────────────────────────────────┐
-│  Timer                                    Session: BLD 1│
-├─────────────────────────────────────────────────────────┤
-│                                                         │
-│  Scramble:                                              │
-│  R U2 F' L D2 B R2 U L' F2 D R' B2 U2 F L2 D' R      │
-│                                                         │
-│                                                         │
-│                     ┌────────────┐                       │
-│                     │            │                       │
-│                     │   0:00.00  │  ← main display       │
-│                     │            │                       │
-│                     └────────────┘                       │
-│               Memo: 0:00.00  Exec: 0:00.00              │
-│                                                         │
-│            Hold SPACE to start · Release to begin       │
-│                                                         │
-├─────────────────────────────────────────────────────────┤
-│  Recent Solves:                                         │
-│  #   Time       Memo    Exec    Scramble       Penalty  │
-│  1   1:23.45    0:32    0:51    R U2 F'...     —        │
-│  2   DNF        0:45    —       L D2 B...      DNF      │
-│  3   1:15.67    0:28    0:47    F2 D R'...     —        │
-│  ...                                                    │
-├─────────────────────────────────────────────────────────┤
-│  ao5: 1:20.12   ao12: 1:25.33   mean: 1:22.88          │
-│  best: 1:10.05  σ: 5.23s                                │
-└─────────────────────────────────────────────────────────┘
++------------------------------------------------------------------+
+| Timer [3BLD] [Multi-phase]          [Session v] [Manage] [History]|
++-------------------------------------------+----------------------+
+| Scramble                       [copy] [new]| Session stats        |
+| R U2 F' L D2 B R2 U L' F2 D R' B2 U2 F    | Best / Mean / Ao5    |
++-------------------------------------------+ Ao12 / DNF / Solves |
+|                                           | Memo avg / Exec avg  |
+|                 0:00.00                   +----------------------+
+|         Memo --            Exec --        | Solves               |
+|         [hold progress bar]               | #  Time  Memo  Exec  |
+|         Hold Space to start memo          | ... (internal scroll)|
++-------------------------------------------+                      |
+| [Cancel] [New scramble]                   |                      |
+| [Best] [Mean] [Ao5] [DNF] on mobile       |                      |
++-------------------------------------------+----------------------+
 ```
 
 #### Timer State Machine
 ```mermaid
 stateDiagram-v2
     [*] --> IDLE
-    IDLE --> HOLDING: Space Down
-    HOLDING --> READY: Hold ≥ 300ms
-    HOLDING --> IDLE: Space Up (too early)
-    READY --> MEMO_TIMING: Space Up
-    MEMO_TIMING --> EXEC_TIMING: Space Down (split)
-    MEMO_TIMING --> STOPPED: Any Key (no split)
-    EXEC_TIMING --> STOPPED: Any Key
-    STOPPED --> IDLE: Auto (after save)
-    
+    IDLE --> HOLDING: Space Down / pointer down
+    HOLDING --> READY: Hold reaches configured duration
+    HOLDING --> IDLE: Release too early
+    READY --> MEMO_TIMING: Release (split enabled)
+    READY --> EXEC_TIMING: Release (single-phase)
+    MEMO_TIMING --> EXEC_TIMING: Space / pointer down
+    EXEC_TIMING --> STOPPED: Space / pointer down
+    STOPPED --> IDLE: Reset or next attempt
+
     note right of HOLDING: Red indicator
     note right of READY: Green indicator
     note right of MEMO_TIMING: Timer running (memo phase)
@@ -518,23 +440,18 @@ stateDiagram-v2
 ```
 
 #### Key Behaviors
-- **High-Precision Timer**: `performance.now()` for timestamps. `requestAnimationFrame` for display updates. Direct DOM mutation via `useRef` — zero React re-renders during timing
-- **WCA-Style Interaction**: Hold spacebar → red (holding) → green (ready) → release to start → any key to stop
-- **Multi-Phase BLD Split**: During timing, press spacebar once to mark memo/execution split. Both phases displayed separately
-- **Scramble Generation**: New random-state scramble generated after each solve
-- **Solve Management**: 
-  - Click any solve to expand details (scramble, notes, delete)
-  - Right-click or long-press for penalty options: +2, DNF, delete
-  - Add notes to any solve
-- **Session Management**: Create, rename, switch between sessions. Each session has independent statistics
-- **Live Statistics**: ao5, ao12, ao50, ao100, session mean, best single, standard deviation — all update in real-time
-- **Keyboard Shortcuts**: 
-  - `Space`: Start/stop timer
-  - `Escape`: Cancel current timing
-  - `Ctrl+Z`: Undo last delete
-  - `1`: Mark last solve +2
-  - `2`: Mark last solve DNF
-  - `3`: Remove penalty from last solve
+- **High-Precision Timer**: `performance.now()` for timestamps, `requestAnimationFrame` for display updates, and direct DOM mutation via refs so timing does not re-render the page every frame.
+- **Hold-to-start, no inspection**: Hold Space (or the timer surface), release after the configured hold duration, then perform the solve. Timer attempts do not implement WCA inspection.
+- **Multi-Phase BLD Split**: With split enabled, release starts memo; the next Space press marks the memo/execution split; the following press stops. Single-phase mode starts execution directly.
+- **Scramble Generation**: A new 333bf random-state scramble is generated after each solve.
+- **Solve Management**: Select any solve to open a details dialog with scramble, split times, notes, +2/DNF penalty selection, and delete confirmation. Time is displayed from the raw stored time plus penalty.
+- **Session Management**: Create, rename, switch, and delete sessions. Each session has independent solves and statistics; deleting a session cascades its solves.
+- **Live Statistics**: Session best, mean, ao5, ao12, DNF count/rate, and memo/execution averages update in real time. Averages use the most recent chronological attempts with WCA best/worst trimming and `DNF = Infinity`.
+- **Data Semantics**: Store raw stopwatch time in `totalTimeMs` and store the penalty separately. Apply each penalty exactly once for display and statistics. The v7 migration removes a legacy +2 penalty that was baked into stored timer times.
+- **Keyboard Shortcuts**:
+  - `Space`: hold/start, split memo to execution, or stop
+  - `Escape`: cancel the current attempt or reset a finished one
+  - Keyboard controls must not fire while focus is in form controls, buttons, open dialogs, or open select menus.
 
 ---
 
@@ -617,8 +534,8 @@ stateDiagram-v2
 
 - **Dark Mode**: System-aware with manual override. Persisted in Zustand → localStorage
 - **Responsive Design**: Mobile-first. Timer usable on phones (tap instead of spacebar). Tables scroll horizontally on small screens
-- **Navigation**: Sidebar on desktop, bottom nav on mobile
-- **Command Palette**: `Ctrl+K` / `Cmd+K` opens a search dialog to quickly navigate to any page, algorithm, or letter pair
+- **Navigation**: Collapsible desktop sidebar with non-navigable section groups for memo and algorithm pages; mobile uses a left navigation drawer opened from the header
+- **Command Palette**: `Ctrl+K` / `Cmd+K` opens a page search dialog to quickly navigate to any page or subpage
 - **Keyboard Shortcut Reference**: `?` key opens a cheat sheet modal showing all available shortcuts for the current page
 - **Toast Notifications**: Non-intrusive feedback for saves, imports, errors (via Sonner)
 - **PWA Support**: Service worker for offline use. Install prompt on supported browsers
@@ -650,7 +567,8 @@ blind-cubing/
 │   │   │   └── ...
 │   │   ├── layout/
 │   │   │   ├── Sidebar.tsx
-│   │   │   ├── MobileNav.tsx
+│   │   │   ├── SidebarNav.tsx
+│   │   │   ├── MobileNavDrawer.tsx
 │   │   │   ├── Header.tsx
 │   │   │   └── Layout.tsx
 │   │   ├── timer/
@@ -680,8 +598,9 @@ blind-cubing/
 │   │   │   ├── MemoManager.tsx           # /memo
 │   │   │   └── MemoTrainer.tsx           # /memo/train
 │   │   ├── algorithms/
-│   │   │   ├── AlgorithmReference.tsx    # /algorithms
-│   │   │   └── AlgorithmTrainer.tsx      # /algorithms/train
+│   │   │   ├── AlgorithmManager.tsx      # /algorithms
+│   │   │   ├── AlgorithmTrainer.tsx      # /algorithms/train
+│   │   │   └── AlgorithmValidator.tsx    # /algorithms/validator
 │   │   ├── scramble/
 │   │   │   └── ScrambleTrainer.tsx       # /scramble-trainer
 │   │   ├── timer/
@@ -727,7 +646,6 @@ blind-cubing/
 │   │
 │   ├── stores/                           # Zustand stores
 │   │   ├── settings-store.ts
-│   │   ├── timer-store.ts
 │   │   ├── session-store.ts
 │   │   └── trainer-store.ts
 │   │
@@ -790,7 +708,7 @@ blind-cubing/
 |:---|:---|:---|
 | Algorithm data | `src/data/default-letter-pair-info.json`, `op-algorithms.json`, `m2-algorithms.json` | Structured algorithm sets per method |
 | Algorithm Reference page | `src/pages/algorithms/AlgorithmReference.tsx` | Method/piece/buffer toggles, search, status filters |
-| Algorithm Verification tool | `src/lib/algorithms/algorithm-verifier.ts` | Parse algs with `cubing/alg`, apply to kpuzzle state, confirm the target 3-cycle (shared `src/lib/cube/three-cycle.ts`) |
+| Algorithm Verification tool | `src/lib/algorithms/algorithm-verifier.ts`, `src/pages/algorithms/AlgorithmValidator.tsx` | Standalone validator page: parse algs with `cubing/alg`, apply to kpuzzle state, confirm the target 3-cycle for any buffer (shared `src/lib/cube/three-cycle.ts`) |
 | Twisty player integration | `src/components/cube/TwistyViewer.tsx` | React wrapper for `<twisty-player>` with BLD stickering |
 | 2D Cube Net | `src/components/cube/CubeNet2D.tsx` | SVG component highlighting buffer + targets |
 | Algorithm Trainer | `src/pages/algorithms/AlgorithmTrainer.tsx` | Target display, self-grading, hint system with arrow keys |
@@ -802,7 +720,7 @@ blind-cubing/
 | Task | Files | Details |
 |:---|:---|:---|
 | Timer engine | `src/lib/timer/*` | `performance.now()` + rAF loop, state machine, multi-phase split |
-| Timer store | `src/stores/timer-store.ts` | FSM state, decoupled from React render loop |
+| Timer runtime | `src/lib/timer/` | FSM reducer, keyboard/rAF hook, and statistics |
 | Timer page | `src/pages/timer/TimerPage.tsx` | Scramble display, timer, recent solves list, live stats |
 | Scramble generation | `src/lib/cube/wca-scramble.ts` | Official WCA 333bf scrambles via cubing.js with random-move fallback |
 | Session management | `src/stores/session-store.ts`, DB | Create, switch, rename sessions |
@@ -814,13 +732,12 @@ blind-cubing/
 
 | Task | Files | Details |
 |:---|:---|:---|
-| Puzzle core | `src/lib/cube/model.ts` | cubing.js kpuzzle state, pattern per algorithm |
-| Letter state model | `src/lib/cube/letter-state.ts` | Speffz letters ↔ sticker/orientation positions per orbit |
-| Cycle tracer | `src/lib/cube/cycle-tracer.ts` | Trace edges/corners from any buffer, detect flips/twists/parity |
-| Method adapters | `src/lib/verification/method-adapter.ts` | Convert letter sequences to cycles per method (OP, M2, 3-Style) |
-| Verification engine | `src/lib/verification/verifier.ts` | Build expected memo targets from the scramble, compare the user memo with method-aware diagnostics |
-| Diagnostic analyzer | `src/lib/verification/diagnostics.ts` | Pinpoint wrong targets, missed flips, parity errors |
-| Scramble Trainer page | `src/pages/scramble/ScrambleTrainer.tsx` | Full UI: scramble display, input fields, verification results |
+| Puzzle core | `src/lib/cube/model.ts` | cubing.js kpuzzle state, pattern per algorithm, center-normalized 333bf orientation |
+| Letter state model | `src/lib/cube/letter-state.ts` | Speffz letters  sticker/orientation positions per orbit |
+| Cycle tracer | `src/lib/cube/cycle-tracer.ts` | Trace structured edge/corner paths from any buffer, detect flips/twists/parity, build parity swap maps |
+| Target builder | `src/lib/cube/scramble-trainer.ts` | Apply and normalize the scramble, build sectioned expected memo, format reveal/fill text |
+| Verification engine | `src/lib/verification/verifier.ts` | Walk each submitted section against the scrambled state with alternate-sticker and break-in support |
+| Scramble Trainer page | `src/pages/scramble/ScrambleTrainer.tsx` | Full UI: settings-driven context, sectioned inputs, per-section results, reveal |
 
 ### Phase 6: Statistics & Polish (Weeks 11–12)
 **Goal**: Statistics dashboard, tutorials, and final polish.
@@ -831,7 +748,7 @@ blind-cubing/
 | Chart library | — | Line charts, pie charts, bar charts | ⏭️ Deferred — CSS bars used; add Recharts only if needed |
 | Tutorial pages | `src/pages/learn/*` | Educational content with interactive cube embeds | ⏭️ Deferred by request — `ComingSoonPage` placeholder; content to be authored manually |
 | Home/landing page | `src/pages/Home.tsx` | Overview, quick-start guide, feature highlights | 🔄 In progress — stale copy replaced; fuller quick-start guide needed |
-| Command palette | `src/components/layout/CommandPalette.tsx` | Ctrl+K global search across algorithms, letter pairs, pages | ✅ Implemented |
+| Command palette | `src/components/layout/CommandPalette.tsx` | Ctrl+K page search across all pages and subpages | ✅ Implemented |
 | PWA setup | `vite.config.ts`, `src/components/layout/PwaControls.tsx` | Service worker, offline support, install prompt | 🔄 In progress — SW + manifest done; install prompt + offline UI added |
 | Keyboard shortcut cheat sheet | `src/components/layout/KeyboardShortcutHelp.tsx` | `?` key opens modal | ✅ Implemented |
 | Final testing & polish | — | Cross-browser testing, mobile responsiveness, edge cases | 🔄 In progress — tests pass, build passes; lint blocked by `button.tsx` |
@@ -881,9 +798,9 @@ npm run build
 |-------|-------------------|
 | **1: Foundation** | Project scaffold, Dexie v4 schema (v4), Zustand stores, Speffz mappings, Settings page, Layout/Nav, Dark mode |
 | **2: Memo System** | Letter Pair Manager (search, inline edit, CSV I/O, subsets), Memo Trainer (both modes, SRS, Tab=reveal/incorrect, session stats) |
-| **3: Algorithm System** | Algorithm Reference (method/piece/buffer toggles, search, status, CSV, subsets, **validator panel**), Algorithm Trainer (progressive hints ←/→, self-grade, SM-2 SRS) |
+| **3: Algorithm System** | Algorithm Reference (method/piece/buffer toggles, search, status, CSV, subsets, **verification status + row/batch verification, dedicated validator page with arbitrary 3-Style buffer and bracket-less commutators**), Algorithm Trainer (progressive hints ←/→, self-grade, SM-2 SRS) |
 | **4: Timer System** | WCA-style timer (hold→ready→memo→exec), multi-phase split, session mgmt, penalties (+2/DNF), undo, live stats (ao5/12/50/100, best, σ) |
-| **5: Scramble Trainer** | Scramble generation, method-aware memo parsing, verification engine (cycle tracing + diagnostics), solution reveal with step-through cycles |
+| **5: Scramble Trainer** | Scramble generation, settings-driven method/buffers/parity swap, center-normalized 333bf tracing, sectioned 3-Style memo verification with alternate paths, sectioned reveal; OP/M2 placeholder |
 
 ### 🔶 Partially Implemented / In Progress (Phase 6)
 

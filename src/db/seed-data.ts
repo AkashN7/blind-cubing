@@ -6,7 +6,8 @@ import {
   type MemoPair,
 } from "@/db/database";
 
-const SEED_VERSION = "3";
+const SEED_VERSION = "4";
+const TRUSTED_CATALOG_MESSAGE = "Trusted default 3-Style catalog entry.";
 
 type PairInfo = {
   word?: string;
@@ -73,6 +74,9 @@ export function buildDefaultAlgorithms(): Algorithm[] {
           status: "new",
           easeFactor: 2.5,
           interval: 0,
+          verificationStatus: "valid",
+          verificationMessage: TRUSTED_CATALOG_MESSAGE,
+          verifiedAlgorithm: info.cornersAlgorithm,
         });
       }
 
@@ -88,6 +92,9 @@ export function buildDefaultAlgorithms(): Algorithm[] {
           status: "new",
           easeFactor: 2.5,
           interval: 0,
+          verificationStatus: "valid",
+          verificationMessage: TRUSTED_CATALOG_MESSAGE,
+          verifiedAlgorithm: info.edgesAlgorithm,
         });
       }
     }
@@ -170,6 +177,34 @@ async function migrate3StyleCornerBufferToC(): Promise<void> {
   }
 }
 
+async function markTrustedSeedAlgorithms(): Promise<void> {
+  const trusted = new Map(
+    buildDefaultAlgorithms()
+      .filter((algorithm) => algorithm.method === "3style")
+      .map((algorithm) => [algorithm.id, algorithm.algorithm] as const),
+  );
+  const algorithms = await db.algorithms.toArray();
+
+  await Promise.all(
+    algorithms.map((algorithm) => {
+      if (algorithm.method !== "3style" || algorithm.buffer !== "C") return;
+      if (
+        algorithm.verificationStatus &&
+        algorithm.verificationStatus !== "unverified"
+      ) {
+        return;
+      }
+      if (trusted.get(algorithm.id) !== algorithm.algorithm) return;
+
+      return db.algorithms.update(algorithm.id, {
+        verificationStatus: "valid",
+        verificationMessage: TRUSTED_CATALOG_MESSAGE,
+        verifiedAlgorithm: algorithm.algorithm,
+      });
+    }),
+  );
+}
+
 export async function ensureSeedData(): Promise<void> {
   const seeded = await db.meta.get("seedVersion");
   if (seeded?.value === SEED_VERSION) return;
@@ -218,8 +253,11 @@ export async function ensureSeedData(): Promise<void> {
     }
     if (algCount === 0) {
       await db.algorithms.bulkAdd(buildDefaultAlgorithms());
-    } else if (previousVersion === "1" || previousVersion === "2") {
-      await migrate3StyleCornerBufferToC();
+    } else {
+      if (previousVersion === "1" || previousVersion === "2") {
+        await migrate3StyleCornerBufferToC();
+      }
+      await markTrustedSeedAlgorithms();
     }
     await db.meta.put({ key: "seedVersion", value: SEED_VERSION });
   });
@@ -233,6 +271,7 @@ export async function resetAllUserData(): Promise<void> {
       db.solves.clear(),
       db.sessions.clear(),
       db.subsets.clear(),
+      db.memoReviews.clear(),
       db.meta.clear(),
     ]);
   });

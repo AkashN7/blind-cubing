@@ -21,6 +21,43 @@ export async function createAlgorithmSession(): Promise<string> {
   return id;
 }
 
+export async function getOrCreateAlgorithmSession(
+  preferredSessionId?: string | null,
+): Promise<string> {
+  if (preferredSessionId) {
+    const preferred = await db.sessions.get(preferredSessionId);
+    if (preferred?.trainerType === "algorithm") {
+      return preferred.id;
+    }
+  }
+
+  const sessions = await db.sessions
+    .where("trainerType")
+    .equals("algorithm")
+    .toArray();
+  if (sessions.length === 0) {
+    return createAlgorithmSession();
+  }
+
+  const solves = await db.solves
+    .where("trainerType")
+    .equals("algorithm")
+    .toArray();
+  const sessionsWithAttempts = new Set(solves.map((solve) => solve.sessionId));
+  const populatedSessions = sessions.filter((session) =>
+    sessionsWithAttempts.has(session.id),
+  );
+  const candidates = populatedSessions.length > 0 ? populatedSessions : sessions;
+
+  candidates.sort(
+    (left, right) =>
+      (right.lastUsedAt ?? right.createdAt) - (left.lastUsedAt ?? left.createdAt) ||
+      right.createdAt - left.createdAt,
+  );
+
+  return candidates[0].id;
+}
+
 export async function recordAlgorithmAttempt(
   algorithmId: string,
   sessionId: string,

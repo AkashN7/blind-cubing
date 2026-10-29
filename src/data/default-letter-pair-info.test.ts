@@ -33,7 +33,7 @@ type Kind = "parse-error" | "empty" | ThreeCycleKind;
 interface Classification {
   kind: Kind;
   movementChain: string;
-  movedLetters: string;
+  movedPieces: string;
 }
 
 async function classify(
@@ -50,12 +50,12 @@ async function classify(
     return {
       kind: "parse-error",
       movementChain: error instanceof Error ? error.message : String(error),
-      movedLetters: "",
+      movedPieces: "",
     };
   }
 
   if (alg.toString().trim() === "") {
-    return { kind: "empty", movementChain: "", movedLetters: "" };
+    return { kind: "empty", movementChain: "", movedPieces: "" };
   }
 
   const check = checkThreeCycle(
@@ -69,7 +69,7 @@ async function classify(
   return {
     kind: check.kind,
     movementChain: check.movementChain.join(""),
-    movedLetters: check.movedLetters,
+    movedPieces: check.movedPieces.join(", "),
   };
 }
 
@@ -196,7 +196,7 @@ describe("default-letter-pair-info", () => {
       expect(result).toEqual({
         kind: "standard",
         movementChain: `${pair}C`,
-        movedLetters: expect.any(String),
+        movedPieces: expect.any(String),
       });
     }
   });

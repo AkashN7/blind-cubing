@@ -1,4 +1,11 @@
-import { Brain, ChevronLeft, ChevronRight, Eye, History } from "lucide-react";
+import {
+  ArrowLeft,
+  Brain,
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  Undo2,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import { toast } from "sonner";
@@ -7,14 +14,27 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { AlgorithmStatus, Solve } from "@/db/database";
-import { useAlgorithms, useSessionSolves, useSubsets } from "@/db/hooks";
+import {
+  useAlgorithms,
+  useResolvedAlgorithmSubsets,
+  useSessionSolves,
+} from "@/db/hooks";
 import { tokenizeAlgorithmNotation } from "@/lib/algorithms/algorithm-notation";
-import { applyHintReview, createAlgorithmSession, recordAlgorithmAttempt, recordHintedAttempt } from "@/lib/algorithms/algorithm-training";
+import {
+  applyHintReview,
+  deleteAlgorithmSolve,
+  getOrCreateAlgorithmSession,
+  recordAlgorithmAttempt,
+  recordHintedAttempt,
+} from "@/lib/algorithms/algorithm-training";
 import { METHOD_LABELS } from "@/lib/algorithms/method-labels";
 import { formatReviewDue } from "@/lib/algorithms/spaced-repetition";
-import { formatDuration } from "@/lib/timer/solve-stats";
+import { applyPenaltyToTime, formatDuration } from "@/lib/timer/solve-stats";
+import { cn } from "@/lib/utils";
+import { useSessionStore } from "@/stores/session-store";
 import { useSettingsStore } from "@/stores/settings-store";
 import { useTrainerStore } from "@/stores/trainer-store";
+import { useFlashcardOrder } from "@/lib/training/useFlashcardOrder";
 
 const STATUS_LABELS: Record<AlgorithmStatus, string> = {
   new: "New",
@@ -24,6 +44,31 @@ const STATUS_LABELS: Record<AlgorithmStatus, string> = {
 };
 
 type TrainerPhase = "idle" | "holding" | "running";
+type AlgorithmTimerState = "ready" | "hold" | "release" | "execute";
+
+const TIMER_STATE_LABEL: Record<AlgorithmTimerState, string> = {
+  ready: "Ready",
+  hold: "Hold",
+  release: "Release",
+  execute: "Execute",
+};
+
+const TIMER_STATE_DOT_CLASS: Record<AlgorithmTimerState, string> = {
+  ready: "bg-muted-foreground/50",
+  hold: "animate-pulse bg-destructive",
+  release: "bg-emerald-500",
+  execute: "bg-primary",
+};
+
+const TIMER_STATE_SURFACE_CLASS: Record<AlgorithmTimerState, string> = {
+  ready: "bg-muted/30",
+  hold: "border-destructive/50 bg-destructive/5",
+  release: "border-emerald-500/50 bg-emerald-500/5",
+  execute: "border-primary/40 bg-primary/5",
+};
+
+const SESSION_GRID =
+  "grid grid-cols-[1.5rem_4.5rem_minmax(0,1fr)] items-center gap-1";
 
 interface LastResult {
   target: string;
@@ -34,12 +79,20 @@ interface LastResult {
 
 export function AlgorithmTrainer() {
   const algorithms = useAlgorithms();
-  const subsetQuery = useSubsets("algorithm");
-  const subsets = useMemo(() => subsetQuery ?? [], [subsetQuery]);
+  const algorithmList = useMemo(() => algorithms ?? [], [algorithms]);
+  const {
+    subsets,
+  } = useResolvedAlgorithmSubsets(algorithmList);
   const flashcardOrder = useSettingsStore((state) => state.flashcardOrder);
   const timerHoldDurationMs = useSettingsStore((state) => state.timerHoldDurationMs);
   const activeSubsetId = useTrainerStore((state) => state.activeAlgorithmSubsetId);
   const setActiveSubsetId = useTrainerStore((state) => state.setActiveAlgorithmSubsetId);
+  const activeAlgorithmSessionId = useSessionStore(
+    (state) => state.activeAlgorithmSessionId,
+  );
+  const setActiveAlgorithmSessionId = useSessionStore(
+    (state) => state.setActiveAlgorithmSessionId,
+  );
 
   const [phase, setPhase] = useState<TrainerPhase>("idle");
   const [displayMs, setDisplayMs] = useState(0);
@@ -60,40 +113,26 @@ export function AlgorithmTrainer() {
 
   const filteredAlgorithms = useMemo(() => {
     const subsetIds = activeSubset ? new Set(activeSubset.items) : null;
-    return (algorithms ?? []).filter((algorithm) => !subsetIds || subsetIds.has(algorithm.id));
-  }, [activeSubset, algorithms]);
+    return algorithmList.filter(
+      (algorithm) => !subsetIds || subsetIds.has(algorithm.id),
+    );
+  }, [activeSubset, algorithmList]);
 
-  const orderKey = filteredAlgorithms
-    .map((algorithm) =>
-      flashcardOrder === "srs"
-        ? `${algorithm.id}:${algorithm.status}:${algorithm.nextReviewAt ?? 0}:${algorithm.interval ?? 0}`
-        : algorithm.id,
-    )
-    .join("|");
-  const orderRef = useRef<{ key: string; ids: string[] } | null>(null);
-  const currentOrderKey = `${flashcardOrder}:${orderKey}`;
-  if (orderRef.current?.key !== currentOrderKey) {
-    const nextIds = filteredAlgorithms.map((algorithm) => algorithm.id);
+  const {
+    currentItem: activeAlgorithm,
+    canGoPrevious,
+    canGoNext,
+    goNext: advance,
+    goPrevious,
+  } = useFlashcardOrder({
+    items: filteredAlgorithms,
+    flashcardOrder,
+    // Null represents the all-algorithms set, so every subset change is a distinct key.
+    resetKey: activeSubsetId,
+  });
 
-    if (flashcardOrder === "random") {
-      for (let index = nextIds.length - 1; index > 0; index -= 1) {
-        const swapIndex = Math.floor(Math.random() * (index + 1));
-        [nextIds[index], nextIds[swapIndex]] = [nextIds[swapIndex], nextIds[index]];
-      }
-    } else if (flashcardOrder === "srs") {
-      const nextReviewById = new Map(
-        filteredAlgorithms.map((algorithm) => [algorithm.id, algorithm.nextReviewAt ?? 0]),
-      );
-      nextIds.sort((left, right) => (nextReviewById.get(left) ?? 0) - (nextReviewById.get(right) ?? 0));
-    }
-
-    orderRef.current = { key: currentOrderKey, ids: nextIds };
-  }
-  const orderedIds = orderRef.current.ids;
-
-  const [activeId, setActiveId] = useState<string | null>(null);
-  const currentId = activeId && orderedIds.includes(activeId) ? activeId : orderedIds[0] ?? null;
-  const activeAlgorithm = filteredAlgorithms.find((algorithm) => algorithm.id === currentId) ?? null;
+  const activeAlgorithmRef = useRef(activeAlgorithm);
+  activeAlgorithmRef.current = activeAlgorithm;
 
   const moves = useMemo(
     () => (activeAlgorithm ? tokenizeAlgorithmNotation(activeAlgorithm.algorithm) : []),
@@ -101,15 +140,7 @@ export function AlgorithmTrainer() {
   );
 
   const phaseRef = useRef<TrainerPhase>(phase);
-  const currentIdRef = useRef<string | null>(currentId);
   phaseRef.current = phase;
-  currentIdRef.current = currentId;
-
-  useEffect(() => {
-    if (currentId && activeId !== currentId) {
-      setActiveId(currentId);
-    }
-  }, [activeId, currentId]);
 
   useEffect(() => {
     setRevealedCount(0);
@@ -117,20 +148,19 @@ export function AlgorithmTrainer() {
     recordedCardRef.current = null;
   }, [activeAlgorithm?.id]);
 
-  useEffect(() => {
-    if (activeSubsetId && subsetQuery && !activeSubset) {
-      setActiveSubsetId(null);
-    }
-  }, [activeSubset, activeSubsetId, setActiveSubsetId, subsetQuery]);
-
   const ensureSessionId = useCallback(async () => {
     if (!sessionPromiseRef.current) {
-      sessionPromiseRef.current = createAlgorithmSession();
+      sessionPromiseRef.current = getOrCreateAlgorithmSession(
+        activeAlgorithmSessionId,
+      ).then((id) => {
+        setActiveAlgorithmSessionId(id);
+        return id;
+      });
     }
     const id = await sessionPromiseRef.current;
     setSessionId(id);
     return id;
-  }, []);
+  }, [activeAlgorithmSessionId, setActiveAlgorithmSessionId]);
 
   useEffect(() => {
     void ensureSessionId().catch(() => {
@@ -162,18 +192,30 @@ export function AlgorithmTrainer() {
   const sessionSolves = useSessionSolves(sessionId);
   const sessionAttempts = useMemo(() => sessionSolves ?? [], [sessionSolves]);
 
-  const sessionBestMs = useMemo(() => {
-    const times = sessionAttempts
-      .filter(
-        (solve) =>
-          solve.penalty !== "DNF" &&
-          !solve.hintUsed &&
-          Number.isFinite(solve.totalTimeMs) &&
-          solve.totalTimeMs > 0,
-      )
-      .map((solve) => solve.totalTimeMs);
-    return times.length > 0 ? Math.min(...times) : null;
-  }, [sessionAttempts]);
+  const handleUndoLastSolve = async () => {
+    const latest = sessionAttempts[0];
+    if (!latest?.id) return;
+    if (!window.confirm("Remove the last solve? This cannot be undone.")) return;
+
+    try {
+      await deleteAlgorithmSolve(latest.id);
+      if (selectedSolve?.id === latest.id) {
+        setSelectedSolve(null);
+        setDetailsOpen(false);
+      }
+      toast.success("Removed the last solve.");
+    } catch {
+      toast.error("Could not remove the last solve.");
+    }
+  };
+
+  const algorithmTargetById = useMemo(
+    () =>
+      new Map(
+        algorithmList.map((algorithm) => [algorithm.id, algorithm.target]),
+      ),
+    [algorithmList],
+  );
 
   const cancelHold = useCallback(() => {
     if (holdTimeoutRef.current !== null) {
@@ -181,12 +223,15 @@ export function AlgorithmTrainer() {
       holdTimeoutRef.current = null;
     }
     setHoldArmed(false);
+    setPhase("idle");
+    phaseRef.current = "idle";
   }, []);
 
   const beginHold = useCallback(() => {
     cancelHold();
     setLastResult(null);
     setPhase("holding");
+    phaseRef.current = "holding";
     holdTimeoutRef.current = window.setTimeout(() => {
       holdTimeoutRef.current = null;
       setHoldArmed(true);
@@ -197,56 +242,55 @@ export function AlgorithmTrainer() {
     runStartedAtRef.current = performance.now();
     setDisplayMs(0);
     setPhase("running");
+    phaseRef.current = "running";
   }, []);
 
   const stepCard = useCallback((offset: number) => {
-    const ids = orderRef.current?.ids ?? [];
-    if (ids.length === 0) {
-      setActiveId(null);
-      return;
+    if (offset > 0) {
+      advance();
+    } else if (offset < 0) {
+      goPrevious();
     }
-    const index = currentIdRef.current ? ids.indexOf(currentIdRef.current) : -1;
-    setActiveId(ids[(index + offset + ids.length) % ids.length]);
-  }, []);
+  }, [advance, goPrevious]);
 
   const finishRun = useCallback(
     (elapsedMs: number) => {
-      if (!activeAlgorithm) return;
-      const wasRevealed = recordedCardRef.current === activeAlgorithm.id;
-      const ids = orderRef.current?.ids ?? [];
-      const index = ids.indexOf(activeAlgorithm.id);
-      const nextId = ids.length > 0 ? ids[(index + 1) % ids.length] : null;
-      const algorithmId = activeAlgorithm.id;
-      const target = activeAlgorithm.target;
+      const currentAlgorithm = activeAlgorithmRef.current;
+      if (!currentAlgorithm) return;
+      const wasRevealed = recordedCardRef.current === currentAlgorithm.id;
+      const algorithmId = currentAlgorithm.id;
+      const target = currentAlgorithm.target;
 
-      setActiveId(nextId);
+      // Capture values before any state changes
+      const sessionPromise = ensureSessionId();
 
-      void (async () => {
-        try {
-          const session = await ensureSessionId();
-          if (wasRevealed) {
-            await recordHintedAttempt(algorithmId, session, elapsedMs);
+      sessionPromise.then((session) => {
+        if (wasRevealed) {
+          recordHintedAttempt(algorithmId, session, elapsedMs).then(() => {
             setLastResult({
               target,
               timeMs: elapsedMs,
               isNewBest: false,
               hintUsed: true,
             });
-            return;
-          }
-          const outcome = await recordAlgorithmAttempt(algorithmId, session, elapsedMs);
-          setLastResult({
-            target,
-            timeMs: elapsedMs,
-            isNewBest: outcome?.isNewBest ?? false,
-            hintUsed: false,
+            advance();
           });
-        } catch {
-          toast.error("Could not record this attempt.");
+        } else {
+          recordAlgorithmAttempt(algorithmId, session, elapsedMs).then((outcome) => {
+            setLastResult({
+              target,
+              timeMs: elapsedMs,
+              isNewBest: outcome?.isNewBest ?? false,
+              hintUsed: false,
+            });
+            advance();
+          });
         }
-      })();
+      }).catch(() => {
+        toast.error("Could not record this attempt.");
+      });
     },
-    [activeAlgorithm, ensureSessionId],
+    [advance, ensureSessionId],
   );
 
   const recordHint = useCallback(async (): Promise<boolean> => {
@@ -301,6 +345,43 @@ export function AlgorithmTrainer() {
     setRevealedCount((count) => Math.max(count - 1, 0));
   }, []);
 
+  // Refs for all callbacks used in the keydown effect to avoid re-registration on algorithm change
+  const advanceRef = useRef(advance);
+  advanceRef.current = advance;
+
+  const beginHoldRef = useRef(beginHold);
+  beginHoldRef.current = beginHold;
+
+  const cancelHoldRef = useRef(cancelHold);
+  cancelHoldRef.current = cancelHold;
+
+  const finishRunRef = useRef(finishRun);
+  finishRunRef.current = finishRun;
+
+  const goPreviousRef = useRef(goPrevious);
+  goPreviousRef.current = goPrevious;
+
+  const revealFullRef = useRef(revealFull);
+  revealFullRef.current = revealFull;
+
+  const revealNextMoveRef = useRef(revealNextMove);
+  revealNextMoveRef.current = revealNextMove;
+
+  const startRunningRef = useRef(startRunning);
+  startRunningRef.current = startRunning;
+
+  const stepCardRef = useRef(stepCard);
+  stepCardRef.current = stepCard;
+
+  const canGoPreviousRef = useRef(canGoPrevious);
+  canGoPreviousRef.current = canGoPrevious;
+
+  const canGoNextRef = useRef(canGoNext);
+  canGoNextRef.current = canGoNext;
+
+  const hideLastMoveRef = useRef(hideLastMove);
+  hideLastMoveRef.current = hideLastMove;
+
   useEffect(() => {
     const isBlockedTarget = (target: EventTarget | null) =>
       target instanceof HTMLElement
@@ -317,10 +398,10 @@ export function AlgorithmTrainer() {
         if (isBlockedTarget(event.target)) return;
         if (event.key === "ArrowLeft") {
           event.preventDefault();
-          stepCard(-1);
+          if (canGoPreviousRef.current) stepCardRef.current(-1);
         } else if (event.key === "ArrowRight") {
           event.preventDefault();
-          stepCard(1);
+          if (canGoNextRef.current) stepCardRef.current(1);
         }
         return;
       }
@@ -331,29 +412,32 @@ export function AlgorithmTrainer() {
 
       if (event.code === "Space") {
         event.preventDefault();
-        if (!activeAlgorithm) return;
+        const currentAlgorithm = activeAlgorithmRef.current;
+        if (!currentAlgorithm) return;
 
         if (phaseRef.current === "running") {
           const elapsed = performance.now() - (runStartedAtRef.current ?? performance.now());
           runStartedAtRef.current = null;
           setPhase("idle");
+          phaseRef.current = "idle";
           setDisplayMs(0);
-          finishRun(elapsed);
+          finishRunRef.current(elapsed);
           return;
         }
 
         if (phaseRef.current === "holding") return;
 
         holdStartedAtRef.current = performance.now();
-        beginHold();
+        beginHoldRef.current();
         return;
       }
 
       if (event.key === "Escape") {
         event.preventDefault();
-        cancelHold();
+        cancelHoldRef.current();
         runStartedAtRef.current = null;
         setPhase("idle");
+        phaseRef.current = "idle";
         setDisplayMs(0);
         setLastResult(null);
         return;
@@ -361,19 +445,19 @@ export function AlgorithmTrainer() {
 
       if (event.key === "Tab" && !event.shiftKey) {
         event.preventDefault();
-        revealFull();
+        revealFullRef.current();
         return;
       }
 
       if (event.key === "ArrowRight") {
         event.preventDefault();
-        revealNextMove();
+        revealNextMoveRef.current();
         return;
       }
 
       if (event.key === "ArrowLeft") {
         event.preventDefault();
-        hideLastMove();
+        hideLastMoveRef.current();
       }
     };
 
@@ -384,12 +468,13 @@ export function AlgorithmTrainer() {
 
       const holdElapsed = performance.now() - (holdStartedAtRef.current ?? performance.now());
       holdStartedAtRef.current = null;
-      cancelHold();
+      cancelHoldRef.current();
 
       if (holdElapsed >= timerHoldDurationMs) {
-        startRunning();
+        startRunningRef.current();
       } else {
         setPhase("idle");
+        phaseRef.current = "idle";
       }
     };
 
@@ -399,18 +484,7 @@ export function AlgorithmTrainer() {
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("keyup", handleKeyUp);
     };
-  }, [
-    activeAlgorithm,
-    beginHold,
-    cancelHold,
-    finishRun,
-    hideLastMove,
-    revealFull,
-    revealNextMove,
-    startRunning,
-    stepCard,
-    timerHoldDurationMs,
-  ]);
+  }, [timerHoldDurationMs]);
 
   const selectedAlgorithm = useMemo(
     () =>
@@ -422,11 +496,19 @@ export function AlgorithmTrainer() {
 
   if (!activeAlgorithm) {
     return (
-      <div className="mx-auto max-w-xl space-y-4">
-        <h1 className="text-2xl font-semibold tracking-tight">Algorithm trainer</h1>
-        <p className="text-muted-foreground">
-          No algorithms are available{activeSubset ? " in the selected subset" : ""}.
-        </p>
+      <div className="mx-auto w-full max-w-xl space-y-4">
+        <div className="space-y-2">
+          <Button variant="ghost" size="sm" asChild className="-ml-2">
+            <Link to="/algorithms">
+              <ArrowLeft className="size-4" />
+              Back to algorithm manager
+            </Link>
+          </Button>
+          <h1 className="text-2xl font-semibold tracking-tight">Algorithm trainer</h1>
+          <p className="text-muted-foreground">
+            No algorithms are available{activeSubset ? " in the selected subset" : ""}.
+          </p>
+        </div>
         <div className="flex flex-wrap gap-2">
           <Select
             value={activeSubsetId ?? "all"}
@@ -444,15 +526,18 @@ export function AlgorithmTrainer() {
               ))}
             </SelectContent>
           </Select>
-          <Button asChild variant="outline">
-            <Link to="/algorithms">Back to algorithm manager</Link>
-          </Button>
         </div>
       </div>
     );
   }
 
   const revealedCurrentCard = revealedCount > 0;
+  const timerDisplay =
+    phase === "running"
+      ? formatDuration(displayMs)
+      : lastResult
+        ? formatDuration(lastResult.timeMs)
+        : "0.00s";
   const phaseHint =
     phase === "running"
       ? "Press Space to stop · Esc discards the run"
@@ -463,44 +548,57 @@ export function AlgorithmTrainer() {
         : revealedCurrentCard
           ? "Hold Space to time the revealed algorithm."
           : "Hold Space, then release to start.";
+  const timerState: AlgorithmTimerState =
+    phase === "running"
+      ? "execute"
+      : phase === "holding"
+        ? holdArmed
+          ? "release"
+          : "hold"
+        : "ready";
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Algorithm trainer</h1>
-          <p className="text-sm text-muted-foreground">
-            Time your execution of{" "}
-            {activeSubset ? `the ${activeSubset.name} subset` : "all algorithms"}.
-          </p>
-          <Button asChild variant="link" className="mt-1 h-auto p-0">
-            <Link to="/algorithms">Back to algorithm manager</Link>
-          </Button>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Select
-            value={activeSubsetId ?? "all"}
-            onValueChange={(value) => setActiveSubsetId(value === "all" ? null : value)}
-          >
-            <SelectTrigger className="w-48" aria-label="Select algorithm training subset">
-              <SelectValue placeholder="All algorithms" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">All algorithms</SelectItem>
-              {subsets.map((subset) => (
-                <SelectItem key={subset.id} value={subset.id}>
-                  {subset.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <span className="rounded-full border px-2 py-1 text-sm text-muted-foreground">
-            {filteredAlgorithms.length} available
-          </span>
+    <div className="mx-auto w-full max-w-6xl space-y-6">
+      <div className="space-y-2">
+        <Button variant="ghost" size="sm" asChild className="-ml-2">
+          <Link to="/algorithms">
+            <ArrowLeft className="size-4" />
+            Back to algorithm manager
+          </Link>
+        </Button>
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <h1 className="text-2xl font-semibold tracking-tight">Algorithm trainer</h1>
+            <p className="text-sm text-muted-foreground">
+              Time your execution of{" "}
+              {activeSubset ? `the ${activeSubset.name} subset` : "all algorithms"}.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Select
+              value={activeSubsetId ?? "all"}
+              onValueChange={(value) => setActiveSubsetId(value === "all" ? null : value)}
+            >
+              <SelectTrigger className="w-48" aria-label="Select algorithm training subset">
+                <SelectValue placeholder="All algorithms" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All algorithms</SelectItem>
+                {subsets.map((subset) => (
+                  <SelectItem key={subset.id} value={subset.id}>
+                    {subset.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <span className="rounded-full border px-2 py-1 text-sm text-muted-foreground">
+              {filteredAlgorithms.length} available
+            </span>
+          </div>
         </div>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_18rem]">
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_16rem]">
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
@@ -517,19 +615,20 @@ export function AlgorithmTrainer() {
           </CardHeader>
           <CardContent className="space-y-5">
             <div className="relative">
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                aria-label="Previous pair"
-                className="absolute left-0 top-1/2 z-10 h-8 w-8 -translate-x-1/2 -translate-y-1/2 rounded-full"
-                onClick={(event) => {
-                  event.currentTarget.blur();
-                  stepCard(-1);
-                }}
-              >
-                <ChevronLeft />
-              </Button>
+<Button
+               type="button"
+               variant="outline"
+               size="icon"
+               aria-label="Previous pair"
+               className="absolute left-0 top-1/2 z-10 h-8 w-8 -translate-x-1/2 -translate-y-1/2 rounded-full"
+               disabled={!canGoPrevious}
+               onClick={(event) => {
+                 event.currentTarget.blur();
+                 stepCard(-1);
+               }}
+             >
+               <ChevronLeft />
+             </Button>
               <div className="rounded-xl border border-dashed bg-muted/40 p-6 text-center">
                 <div className="text-xs font-medium uppercase tracking-[0.2em] text-muted-foreground">
                   Target
@@ -547,6 +646,7 @@ export function AlgorithmTrainer() {
                 size="icon"
                 aria-label="Next pair"
                 className="absolute right-0 top-1/2 z-10 h-8 w-8 translate-x-1/2 -translate-y-1/2 rounded-full"
+                disabled={!canGoNext}
                 onClick={(event) => {
                   event.currentTarget.blur();
                   stepCard(1);
@@ -556,42 +656,54 @@ export function AlgorithmTrainer() {
               </Button>
             </div>
 
-            <div className="rounded-xl border bg-muted/30 p-6 text-center">
-              {phase === "running" ? (
-                <div className="font-mono text-5xl tabular-nums tracking-tight md:text-6xl">
-                  {formatDuration(displayMs)}
-                </div>
-              ) : phase === "holding" ? (
-                <div className="text-2xl font-semibold">
-                  {holdArmed ? "Release to start" : "Keep holding…"}
-                </div>
-              ) : lastResult ? (
-                <div className="space-y-1">
-                  <div className="font-mono text-5xl tabular-nums tracking-tight md:text-6xl">
-                    {formatDuration(lastResult.timeMs)}
-                  </div>
-                  {lastResult.isNewBest && (
-                    <span className="inline-block rounded-full border border-emerald-600/40 bg-emerald-500/10 px-2 py-0.5 text-xs font-medium uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
-                      New PB!
-                    </span>
-                  )}
-                  {lastResult.hintUsed && (
-                    <span className="inline-block rounded-full border border-amber-600/40 bg-amber-500/10 px-2 py-0.5 text-xs font-medium uppercase tracking-wide text-amber-700 dark:text-amber-300">
-                      Hint used
-                    </span>
-                  )}
-                  <div className="text-xs uppercase tracking-wide text-muted-foreground">
-                    {lastResult.target}
-                  </div>
-                </div>
-              ) : (
-                <div className="font-mono text-5xl tabular-nums tracking-tight text-muted-foreground md:text-6xl">
-                  0.00s
-                </div>
+            <div
+              className={cn(
+                "flex h-40 flex-col items-center justify-center rounded-xl border bg-card p-4 text-center transition-colors",
+                TIMER_STATE_SURFACE_CLASS[timerState],
               )}
-              <p className="mt-3 text-xs text-muted-foreground">{phaseHint}</p>
+            >
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex items-center gap-2 text-[10px] font-medium uppercase tracking-[0.2em] text-muted-foreground"
+              >
+                <span
+                  className={cn(
+                    "size-2 rounded-full",
+                    TIMER_STATE_DOT_CLASS[timerState],
+                  )}
+                />
+                {TIMER_STATE_LABEL[timerState]}
+              </div>
+              <div
+                className={cn(
+                  "mt-1 font-mono text-5xl tabular-nums tracking-tight md:text-6xl",
+                  phase === "idle" && !lastResult && "text-muted-foreground",
+                )}
+              >
+                {timerDisplay}
+              </div>
+              <div className="mt-1 flex min-h-5 flex-wrap items-center justify-center gap-1.5">
+                {lastResult && (
+                  <>
+                    {lastResult.isNewBest && (
+                      <span className="inline-block rounded-full border border-emerald-600/40 bg-emerald-500/10 px-2 py-0.5 text-xs font-medium uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
+                        New PB!
+                      </span>
+                    )}
+                    {lastResult.hintUsed && (
+                      <span className="inline-block rounded-full border border-amber-600/40 bg-amber-500/10 px-2 py-0.5 text-xs font-medium uppercase tracking-wide text-amber-700 dark:text-amber-300">
+                        Hint used
+                      </span>
+                    )}
+                    <span className="text-xs uppercase tracking-wide text-muted-foreground">
+                      {lastResult.target}
+                    </span>
+                  </>
+                )}
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">{phaseHint}</p>
             </div>
-
             {revealedCount > 0 && (
               <div className="rounded-lg border bg-background p-4">
                 <div className="mb-2 flex items-center justify-between text-xs uppercase tracking-[0.2em] text-muted-foreground">
@@ -617,31 +729,58 @@ export function AlgorithmTrainer() {
               >
                 <Eye className="size-4" />
                 Show algorithm
-                <kbd className="ml-1 rounded border px-1.5 py-0.5 text-[10px]">Tab</kbd>
               </Button>
             </div>
           </CardContent>
         </Card>
 
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <History className="size-4" />
-              This session
-            </CardTitle>
-            <CardDescription>
-              {sessionAttempts.length} {sessionAttempts.length === 1 ? "attempt" : "attempts"}
-              {sessionBestMs !== null ? ` · best ${formatDuration(sessionBestMs)}` : ""}
+        <Card className="flex h-96 min-h-0 flex-col overflow-hidden xl:h-[32rem]">
+          <CardHeader className="shrink-0 gap-0 border-b px-3 py-2">
+            <div className="flex items-center justify-between gap-2">
+              <CardTitle className="text-sm">Solves</CardTitle>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={sessionAttempts.length === 0}
+                onClick={() => void handleUndoLastSolve()}
+              >
+                <Undo2 className="size-4" />
+                Undo last
+              </Button>
+            </div>
+            <CardDescription className="mt-1 text-xs">
+              {sessionAttempts.length}{" "}
+              {sessionAttempts.length === 1 ? "solve" : "solves"} in session
             </CardDescription>
           </CardHeader>
-          <CardContent>
+
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <div
+              className={cn(
+                SESSION_GRID,
+                "sticky top-0 z-10 border-b bg-card px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground",
+              )}
+            >
+              <span>#</span>
+              <span>Time</span>
+              <span>Target</span>
+            </div>
+
             {sessionAttempts.length === 0 ? (
-              <p className="text-sm text-muted-foreground">
-                No attempts yet. Hold Space to time your first algorithm.
+              <p className="px-3 py-6 text-sm text-muted-foreground">
+                No solves yet. Hold Space to time your first algorithm.
               </p>
             ) : (
-              <div className="max-h-80 space-y-2 overflow-auto lg:max-h-[32rem]">
-                {sessionAttempts.map((solve) => (
+              sessionAttempts.map((solve, index) => {
+                const time = formatDuration(
+                  applyPenaltyToTime(solve.totalTimeMs, solve.penalty),
+                );
+                const target =
+                  algorithmTargetById.get(solve.algorithmId ?? "") ?? "-";
+                const isDnf = solve.penalty === "DNF";
+
+                return (
                   <button
                     key={solve.id ?? `${solve.timestamp}-${solve.totalTimeMs}`}
                     type="button"
@@ -649,25 +788,44 @@ export function AlgorithmTrainer() {
                       setSelectedSolve(solve);
                       setDetailsOpen(true);
                     }}
-                    className="flex w-full items-center justify-between gap-3 rounded-md border bg-muted/20 px-3 py-2 text-left text-sm transition-colors hover:bg-muted/40"
+                    className={cn(
+                      SESSION_GRID,
+                      "w-full border-b px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                      index === 0 && "bg-muted/30",
+                    )}
+                    aria-label={`Solve ${sessionAttempts.length - index}: ${time}. Target ${target}. Open details.`}
                   >
-                    <span className="flex items-center gap-2 font-mono tabular-nums">
-                      {formatDuration(solve.totalTimeMs)}
+                    <span className="text-muted-foreground">
+                      {sessionAttempts.length - index}
+                    </span>
+                    <span
+                      className={cn(
+                        "flex min-w-0 items-center gap-1 font-mono font-medium tabular-nums",
+                        isDnf && "text-destructive",
+                      )}
+                    >
+                      <span className="truncate">{time}</span>
+                      {solve.penalty === "+2" && (
+                        <span className="rounded border border-amber-500/40 px-1 text-[9px] text-amber-600 dark:text-amber-400">
+                          +2
+                        </span>
+                      )}
+                    </span>
+                    <span className="flex min-w-0 items-center gap-1">
+                      <span className="truncate text-muted-foreground">
+                        {target}
+                      </span>
                       {solve.hintUsed && (
-                        <span className="rounded-full border border-amber-600/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-amber-700 dark:text-amber-300">
+                        <span className="shrink-0 rounded border border-amber-500/40 px-1 text-[9px] text-amber-600 dark:text-amber-400">
                           Hint
                         </span>
                       )}
                     </span>
-                    <span className="truncate text-muted-foreground">
-                      {(algorithms ?? []).find((algorithm) => algorithm.id === solve.algorithmId)
-                        ?.target ?? "—"}
-                    </span>
                   </button>
-                ))}
-              </div>
+                );
+              })
             )}
-          </CardContent>
+          </div>
         </Card>
       </div>
 

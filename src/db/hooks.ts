@@ -1,5 +1,17 @@
 import { useLiveQuery } from "dexie-react-hooks";
-import { db, type TrainingSubset } from "@/db/database";
+import { useMemo } from "react";
+import {
+  db,
+  type Algorithm,
+  type MemoPair,
+  type TrainingSubset,
+} from "@/db/database";
+import {
+  buildDefaultAlgorithmSubsets,
+  buildDefaultMemoSubsets,
+  type ResolvedTrainingSubset,
+} from "@/lib/training/default-subsets";
+import { useSettingsStore } from "@/stores/settings-store";
 
 export function useMemoPairs() {
   return useLiveQuery(() => db.memoPairs.toArray(), []);
@@ -9,14 +21,23 @@ export function useAlgorithms() {
   return useLiveQuery(() => db.algorithms.toArray(), []);
 }
 
+export function useMemoReviews() {
+  return useLiveQuery(() => db.memoReviews.orderBy("timestamp").toArray(), []);
+}
+
 export function useSessions(trainerType?: string) {
   return useLiveQuery(() => {
-    if (!trainerType) return db.sessions.orderBy("lastUsedAt").reverse().toArray();
-    return db.sessions
-      .where("trainerType")
-      .equals(trainerType)
-      .reverse()
-      .sortBy("lastUsedAt");
+    const query = trainerType
+      ? db.sessions.where("trainerType").equals(trainerType)
+      : db.sessions.toCollection();
+    return query
+      .toArray()
+      .then((sessions) =>
+        sessions.sort(
+          (left, right) =>
+            left.createdAt - right.createdAt || left.id.localeCompare(right.id),
+        ),
+      );
   }, [trainerType]);
 }
 
@@ -25,6 +46,71 @@ export function useSubsets(type: TrainingSubset["type"]) {
     () => db.subsets.where("type").equals(type).reverse().sortBy("createdAt"),
     [type],
   );
+}
+
+export interface ResolvedSubsetsResult {
+  subsets: ResolvedTrainingSubset[];
+  defaultSubsets: ResolvedTrainingSubset[];
+  customSubsets: ResolvedTrainingSubset[];
+  loaded: boolean;
+}
+
+function useResolvedSubsets(
+  type: TrainingSubset["type"],
+  defaults: ResolvedTrainingSubset[],
+): ResolvedSubsetsResult {
+  const customQuery = useSubsets(type);
+  const customSubsets = useMemo(
+    () => (customQuery ?? []).map((subset) => ({ ...subset, builtIn: false })),
+    [customQuery],
+  );
+  const subsets = useMemo(
+    () => [...defaults, ...customSubsets],
+    [customSubsets, defaults],
+  );
+
+  return {
+    subsets,
+    defaultSubsets: defaults,
+    customSubsets,
+    loaded: customQuery !== undefined,
+  };
+}
+
+export function useResolvedMemoSubsets(
+  pairs: readonly MemoPair[],
+): ResolvedSubsetsResult {
+  const primaryMethod = useSettingsStore((state) => state.primaryMethod);
+  const cornerBuffer = useSettingsStore((state) => state.cornerBuffer);
+  const edgeBuffer = useSettingsStore((state) => state.edgeBuffer);
+  const defaultSubsets = useMemo(
+    () =>
+      buildDefaultMemoSubsets(
+        { primaryMethod, cornerBuffer, edgeBuffer },
+        pairs,
+      ),
+    [cornerBuffer, edgeBuffer, pairs, primaryMethod],
+  );
+
+  return useResolvedSubsets("memo", defaultSubsets);
+}
+
+export function useResolvedAlgorithmSubsets(
+  algorithms: readonly Algorithm[],
+): ResolvedSubsetsResult {
+  const primaryMethod = useSettingsStore((state) => state.primaryMethod);
+  const cornerBuffer = useSettingsStore((state) => state.cornerBuffer);
+  const edgeBuffer = useSettingsStore((state) => state.edgeBuffer);
+  const defaultSubsets = useMemo(
+    () =>
+      buildDefaultAlgorithmSubsets(
+        { primaryMethod, cornerBuffer, edgeBuffer },
+        algorithms,
+      ),
+    [algorithms, cornerBuffer, edgeBuffer, primaryMethod],
+  );
+
+  return useResolvedSubsets("algorithm", defaultSubsets);
 }
 
 export function useSeededPairCount() {

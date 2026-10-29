@@ -2,13 +2,13 @@ import { useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { buttonVariants } from "@/components/ui/button-variants";
+import { BufferSelect } from "@/components/BufferSelect";
+import { EdgePieceSelect } from "@/components/EdgePieceSelect";
 import {
   Card,
   CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
 } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
   Select,
@@ -23,22 +23,16 @@ import { db } from "@/db/database";
 import { resetAllUserData } from "@/db/seed-data";
 import { cn } from "@/lib/utils";
 import { METHOD_LABELS } from "@/lib/algorithms/method-labels";
-import {
-  formatStickerLabel,
-  SPEFFZ_LETTERS,
-  type BldMethod,
-  type SpeffzLetter,
-} from "@/lib/cube/speffz";
+import type { BldMethod } from "@/lib/cube/speffz";
 import {
   isBldMethod,
   isColorScheme,
   isFlashcardOrder,
-  isScrambleLengthMode,
+  isParityEdgeSwap,
   isSpeffzLetter,
   isThemePreference,
   useSettingsStore,
   type FlashcardOrder,
-  type ScrambleLengthMode,
   type ThemePreference,
 } from "@/stores/settings-store";
 
@@ -57,6 +51,7 @@ export function SettingsPage() {
         solves: await db.solves.toArray(),
         sessions: await db.sessions.toArray(),
         subsets: await db.subsets.toArray(),
+        memoReviews: await db.memoReviews.toArray(),
       };
       const blob = new Blob([JSON.stringify(payload, null, 2)], {
         type: "application/json",
@@ -85,6 +80,7 @@ export function SettingsPage() {
         solves?: unknown[];
         sessions?: unknown[];
         subsets?: unknown[];
+        memoReviews?: unknown[];
       };
 
       if (parsed.settings) {
@@ -102,6 +98,12 @@ export function SettingsPage() {
         if (typeof next.edgeBuffer === "string" && isSpeffzLetter(next.edgeBuffer)) {
           settings.setEdgeBuffer(next.edgeBuffer);
         }
+        if (typeof next.parityEdgeSwap === "string") {
+          const currentEdgeBuffer = useSettingsStore.getState().edgeBuffer;
+          if (isParityEdgeSwap(next.parityEdgeSwap, currentEdgeBuffer)) {
+            settings.setParityEdgeSwap(next.parityEdgeSwap);
+          }
+        }
         if (typeof next.timerHoldDurationMs === "number") {
           settings.setTimerHoldDurationMs(next.timerHoldDurationMs);
         }
@@ -109,22 +111,10 @@ export function SettingsPage() {
           settings.setTimerMultiPhase(next.timerMultiPhase);
         }
         if (
-          typeof next.scrambleLengthMode === "string" &&
-          isScrambleLengthMode(next.scrambleLengthMode)
-        ) {
-          settings.setScrambleLengthMode(next.scrambleLengthMode);
-        }
-        if (typeof next.scrambleFixedMoves === "number") {
-          settings.setScrambleFixedMoves(next.scrambleFixedMoves);
-        }
-        if (
           typeof next.flashcardOrder === "string" &&
           isFlashcardOrder(next.flashcardOrder)
         ) {
           settings.setFlashcardOrder(next.flashcardOrder);
-        }
-        if (typeof next.soundEffects === "boolean") {
-          settings.setSoundEffects(next.soundEffects);
         }
         if (typeof next.colorScheme === "string" && isColorScheme(next.colorScheme)) {
           settings.setColorScheme(next.colorScheme);
@@ -151,6 +141,12 @@ export function SettingsPage() {
         if (parsed.subsets) {
           await db.subsets.clear();
           await db.subsets.bulkAdd(parsed.subsets as never);
+        }
+        if (parsed.memoReviews) {
+          await db.memoReviews.clear();
+          await db.memoReviews.bulkAdd(parsed.memoReviews as never);
+        } else if (parsed.memoPairs) {
+          await db.memoReviews.clear();
         }
       });
       toast.success("Imported local data");
@@ -179,206 +175,212 @@ export function SettingsPage() {
   };
 
   return (
-    <div className="mx-auto max-w-3xl space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
-        <p className="text-sm text-muted-foreground">
-          Preferences are stored on this device. Changing method updates default
-          buffers.
-        </p>
+    <div className="flex flex-1 flex-col gap-4 sm:gap-6">
+      <div className="flex shrink-0 flex-col gap-3 md:flex-row md:items-end md:justify-between">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
+          <p className="text-sm text-muted-foreground">
+            Preferences are stored on this device. Changing method updates default
+            buffers.
+          </p>
+        </div>
       </div>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Appearance</CardTitle>
-          <CardDescription>Theme and cube colors</CardDescription>
-        </CardHeader>
-        <CardContent className="grid gap-4 sm:grid-cols-2">
-          <Field label="Theme">
-            <Select
-              value={settings.theme}
-              onValueChange={(value) =>
-                settings.setTheme(value as ThemePreference)
-              }
-            >
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="system">System</SelectItem>
-                <SelectItem value="light">Light</SelectItem>
-                <SelectItem value="dark">Dark</SelectItem>
-              </SelectContent>
-            </Select>
-          </Field>
-          <Field label="Cube orientation">
-            <Select value={settings.colorScheme} disabled>
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="wca">WCA standard</SelectItem>
-              </SelectContent>
-            </Select>
-          </Field>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Solving</CardTitle>
-          <CardDescription>Method and Speffz buffers</CardDescription>
-        </CardHeader>
-        <CardContent className="grid gap-4 sm:grid-cols-2">
-          <Field label="Primary method">
-            <Select
-              value={settings.primaryMethod}
-              onValueChange={(value) =>
-                settings.setPrimaryMethod(value as BldMethod)
-              }
-            >
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {Object.entries(METHOD_LABELS).map(([value, label]) => (
-                  <SelectItem key={value} value={value}>
-                    {label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </Field>
-          <Field label="Sound effects">
-            <div className="flex h-9 items-center">
-              <Switch
-                checked={settings.soundEffects}
-                onCheckedChange={settings.setSoundEffects}
-              />
-            </div>
-          </Field>
-          <Field label="Corner buffer">
-            <BufferSelect
-              pieceType="corner"
-              value={settings.cornerBuffer}
-              onChange={settings.setCornerBuffer}
-            />
-          </Field>
-          <Field label="Edge buffer">
-            <BufferSelect
-              pieceType="edge"
-              value={settings.edgeBuffer}
-              onChange={settings.setEdgeBuffer}
-            />
-          </Field>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Timer & training</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-6">
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <Label htmlFor="hold">Inspection hold</Label>
-              <span className="text-sm tabular-nums text-muted-foreground">
-                {settings.timerHoldDurationMs}ms
-              </span>
-            </div>
-            <Slider
-              id="hold"
-              min={100}
-              max={1000}
-              step={50}
-              value={[settings.timerHoldDurationMs]}
-              onValueChange={([value]) =>
-                settings.setTimerHoldDurationMs(value ?? 300)
-              }
-            />
-          </div>
-          <div className="flex items-center justify-between gap-4">
+      <Card className="flex flex-1 flex-col">
+        <CardContent className="flex flex-1 flex-col gap-4 sm:gap-6 p-4 sm:p-6">
+          <div className="space-y-4 sm:space-y-6">
             <div>
-              <Label htmlFor="split">Memo / exec split</Label>
-              <p className="text-sm text-muted-foreground">
-                Space marks the memo-to-execution split
-              </p>
+              <h3 className="text-lg font-semibold text-foreground mb-4">
+                Appearance
+              </h3>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="Theme">
+                  <Select
+                    value={settings.theme}
+                    onValueChange={(value) =>
+                      settings.setTheme(value as ThemePreference)
+                    }
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="system">System</SelectItem>
+                      <SelectItem value="light">Light</SelectItem>
+                      <SelectItem value="dark">Dark</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
+                <Field label="Cube orientation">
+                  <Select value={settings.colorScheme} disabled>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="wca">WCA standard</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
+              </div>
             </div>
-            <Switch
-              id="split"
-              checked={settings.timerMultiPhase}
-              onCheckedChange={settings.setTimerMultiPhase}
-            />
-          </div>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Scrambles">
-              <Select
-                value={settings.scrambleLengthMode}
-                onValueChange={(value) =>
-                  settings.setScrambleLengthMode(value as ScrambleLengthMode)
-                }
-              >
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="auto">Auto (random-state)</SelectItem>
-                  <SelectItem value="fixed">Fixed move count</SelectItem>
-                </SelectContent>
-              </Select>
-            </Field>
-            <Field label="Flashcard order">
-              <Select
-                value={settings.flashcardOrder}
-                onValueChange={(value) =>
-                  settings.setFlashcardOrder(value as FlashcardOrder)
-                }
-              >
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="random">Random</SelectItem>
-                  <SelectItem value="sequential">Sequential</SelectItem>
-                  <SelectItem value="srs">SRS-scheduled</SelectItem>
-                </SelectContent>
-              </Select>
-            </Field>
-          </div>
-        </CardContent>
-      </Card>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Data</CardTitle>
-          <CardDescription>Everything stays in this browser</CardDescription>
-        </CardHeader>
-        <CardContent className="flex flex-wrap gap-2">
-          <Button type="button" variant="outline" disabled={busy} onClick={exportData}>
-            Export JSON
-          </Button>
-          <label className={cn(buttonVariants({ variant: "outline" }), "cursor-pointer", busy && "pointer-events-none opacity-50")}>
-            Import JSON
-            <input
-              type="file"
-              accept="application/json,.json"
-              className="sr-only"
-              disabled={busy}
-              onChange={(event) => {
-                const file = event.target.files?.[0];
-                if (file) void importData(file);
-                event.currentTarget.value = "";
-              }}
-            />
-          </label>
-          <Button
-            type="button"
-            variant="destructive"
-            disabled={busy}
-            onClick={() => void resetData()}
-          >
-            Reset all data
-          </Button>
+            <div className="pt-6 border-t">
+              <h3 className="text-lg font-semibold text-foreground mb-4">
+                Solving
+              </h3>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="Primary method">
+                  <Select
+                    value={settings.primaryMethod}
+                    onValueChange={(value) =>
+                      settings.setPrimaryMethod(value as BldMethod)
+                    }
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {Object.entries(METHOD_LABELS).map(([value, label]) => (
+                        <SelectItem key={value} value={value}>
+                          {label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </Field>
+                <Field label="Corner buffer">
+                  <BufferSelect
+                    pieceType="corner"
+                    value={settings.cornerBuffer}
+                    onChange={settings.setCornerBuffer}
+                  />
+                </Field>
+                <Field label="Edge buffer">
+                  <BufferSelect
+                    pieceType="edge"
+                    value={settings.edgeBuffer}
+                    onChange={settings.setEdgeBuffer}
+                  />
+                </Field>
+                {settings.primaryMethod === "3style" && (
+                  <Field label="Parity edge swap">
+                    <EdgePieceSelect
+                      value={settings.parityEdgeSwap}
+                      onChange={settings.setParityEdgeSwap}
+                      excludeLetters={[settings.edgeBuffer]}
+                      ariaLabel="Parity edge swap"
+                    />
+                  </Field>
+                )}
+              </div>
+            </div>
+
+            <div className="pt-6 border-t">
+              <h3 className="text-lg font-semibold text-foreground mb-4">
+                Timer & training
+              </h3>
+              <div className="space-y-4">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <Label htmlFor="hold">Hold-to-start duration</Label>
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm tabular-nums text-muted-foreground w-16">
+                        {settings.timerHoldDurationMs}ms
+                      </span>
+                      <Input
+                        id="hold-input"
+                        type="number"
+                        min={0}
+                        max={1000}
+                        step={1}
+                        value={settings.timerHoldDurationMs}
+                        onChange={(event) => {
+                          const value = Math.max(0, Math.min(1000, parseInt(event.target.value) || 0));
+                          settings.setTimerHoldDurationMs(value);
+                        }}
+                        className="w-20"
+                      />
+                    </div>
+                  </div>
+                  <Slider
+                    id="hold"
+                    min={0}
+                    max={1000}
+                    step={50}
+                    value={[settings.timerHoldDurationMs]}
+                    onValueChange={([value]) =>
+                      settings.setTimerHoldDurationMs(value ?? 300)
+                    }
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <Label htmlFor="split">Memo / exec split</Label>
+                    <p className="text-sm text-muted-foreground">
+                      Space marks the memo-to-execution split
+                    </p>
+                  </div>
+                  <Switch
+                    id="split"
+                    checked={settings.timerMultiPhase}
+                    onCheckedChange={settings.setTimerMultiPhase}
+                  />
+                </div>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field label="Flashcard order">
+                    <Select
+                      value={settings.flashcardOrder}
+                      onValueChange={(value) =>
+                        settings.setFlashcardOrder(value as FlashcardOrder)
+                      }
+                    >
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="random">Random</SelectItem>
+                        <SelectItem value="sequential">Sequential</SelectItem>
+                        <SelectItem value="srs">SRS-scheduled</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                </div>
+              </div>
+            </div>
+
+            <div className="pt-6 border-t">
+              <h3 className="text-lg font-semibold text-foreground mb-4">
+                Data
+              </h3>
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" variant="outline" disabled={busy} onClick={exportData}>
+                  Export JSON
+                </Button>
+                <label className={cn(buttonVariants({ variant: "outline" }), "cursor-pointer", busy && "pointer-events-none opacity-50")}>
+                  Import JSON
+                  <input
+                    type="file"
+                    accept="application/json,.json"
+                    className="sr-only"
+                    disabled={busy}
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      if (file) void importData(file);
+                      event.currentTarget.value = "";
+                    }}
+                  />
+                </label>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  disabled={busy}
+                  onClick={() => void resetData()}
+                >
+                  Reset all data
+                </Button>
+              </div>
+            </div>
+          </div>
         </CardContent>
       </Card>
     </div>
@@ -391,12 +393,10 @@ function pickSettings(state: ReturnType<typeof useSettingsStore.getState>) {
     primaryMethod,
     cornerBuffer,
     edgeBuffer,
+    parityEdgeSwap,
     timerHoldDurationMs,
     timerMultiPhase,
-    scrambleLengthMode,
-    scrambleFixedMoves,
     flashcardOrder,
-    soundEffects,
     colorScheme,
   } = state;
   return {
@@ -404,12 +404,10 @@ function pickSettings(state: ReturnType<typeof useSettingsStore.getState>) {
     primaryMethod,
     cornerBuffer,
     edgeBuffer,
+    parityEdgeSwap,
     timerHoldDurationMs,
     timerMultiPhase,
-    scrambleLengthMode,
-    scrambleFixedMoves,
     flashcardOrder,
-    soundEffects,
     colorScheme,
   };
 }
@@ -426,30 +424,5 @@ function Field({
       <Label>{label}</Label>
       {children}
     </div>
-  );
-}
-
-function BufferSelect({
-  pieceType,
-  value,
-  onChange,
-}: {
-  pieceType: "corner" | "edge";
-  value: SpeffzLetter;
-  onChange: (letter: SpeffzLetter) => void;
-}) {
-  return (
-    <Select value={value} onValueChange={(next) => onChange(next as SpeffzLetter)}>
-      <SelectTrigger>
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        {SPEFFZ_LETTERS.map((letter) => (
-          <SelectItem key={letter} value={letter}>
-            {formatStickerLabel(pieceType, letter)}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
   );
 }

@@ -21,6 +21,11 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
@@ -48,6 +53,11 @@
   --border: oklch(0.92 0.004 286.32);
   --input: oklch(0.92 0.004 286.32);
   --ring: oklch(0.511 0.226 276.97);
+  --chart-1: oklch(0.55 0.22 277);
+  --chart-2: oklch(0.6 0.14 190);
+  --chart-3: oklch(0.72 0.14 75);
+  --chart-4: oklch(0.62 0.2 20);
+  --chart-5: oklch(0.58 0.13 240);
 }
 
 .dark {
@@ -69,6 +79,11 @@
   --border: oklch(1 0 0 / 10%);
   --input: oklch(1 0 0 / 15%);
   --ring: oklch(0.673 0.182 276.935);
+  --chart-1: oklch(0.7 0.18 277);
+  --chart-2: oklch(0.75 0.12 190);
+  --chart-3: oklch(0.8 0.13 80);
+  --chart-4: oklch(0.68 0.18 20);
+  --chart-5: oklch(0.7 0.12 240);
 }
 
 @layer base {
@@ -84,5 +99,33 @@
 
   body {
     @apply bg-background text-foreground antialiased;
+  }
+}
+
+@keyframes solution-panel-enter {
+  0%,
+  66% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes mobile-nav-enter {
+  from {
+    translate: -100% 0;
+  }
+  to {
+    translate: 0 0;
+  }
+}
+
+@keyframes mobile-nav-exit {
+  from {
+    translate: 0 0;
+  }
+  to {
+    translate: -100% 0;
   }
 }

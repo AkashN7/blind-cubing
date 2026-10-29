@@ -41,6 +41,35 @@ export const PIECE_TYPE_OPTIONS: FilterOption[] = [
   { value: 'edge', label: 'Edges' },
 ];
 
+export const VERIFICATION_OPTIONS: FilterOption[] = [
+  { value: '', label: 'All verification states' },
+  { value: 'valid', label: 'Valid' },
+  { value: 'invalid', label: 'Invalid' },
+  { value: 'unverified', label: 'Unverified' },
+  { value: 'unsupported', label: 'Unsupported' },
+];
+
+export const KIND_OPTIONS: FilterOption[] = [
+  { value: '', label: 'All types' },
+  { value: 'edge', label: 'Edge' },
+  { value: 'corner', label: 'Corner' },
+  { value: 'both', label: 'Edge + corner' },
+  { value: 'other', label: 'Other' },
+];
+
+export const DUE_OPTIONS: FilterOption[] = [
+  { value: '', label: 'All' },
+  { value: 'due', label: 'Due' },
+  { value: 'scheduled', label: 'Scheduled' },
+  { value: 'unscheduled', label: 'Unscheduled' },
+];
+
+export const HINT_OPTIONS: FilterOption[] = [
+  { value: '', label: 'All attempts' },
+  { value: 'clean', label: 'Clean' },
+  { value: 'hint', label: 'Hint used' },
+];
+
 export const FILTER_DEFINITIONS: FilterDefinition[] = [
   {
     key: 'pair',
@@ -136,7 +165,143 @@ export const FILTER_DEFINITIONS: FilterDefinition[] = [
     options: PIECE_TYPE_OPTIONS,
     appliesTo: ['algorithm'],
   },
+  {
+    key: 'verification',
+    label: 'Verification',
+    type: 'select',
+    placeholder: 'Verification',
+    options: VERIFICATION_OPTIONS,
+    appliesTo: ['algorithm'],
+  },
+  // Stats-page specific filter definitions (not used in memo/algorithm managers)
+  {
+    key: 'stats_pair',
+    label: 'Pair',
+    type: 'text',
+    placeholder: 'e.g. AB',
+    appliesTo: [],
+  },
+  {
+    key: 'stats_word',
+    label: 'Memo word',
+    type: 'text',
+    placeholder: 'Search words',
+    appliesTo: [],
+  },
+  {
+    key: 'stats_kind',
+    label: 'Type',
+    type: 'select',
+    placeholder: 'Type',
+    options: KIND_OPTIONS,
+    appliesTo: [],
+  },
+  {
+    key: 'stats_status',
+    label: 'Status',
+    type: 'select',
+    placeholder: 'Status',
+    options: STATUS_OPTIONS,
+    appliesTo: [],
+  },
+  {
+    key: 'stats_due',
+    label: 'Due',
+    type: 'select',
+    placeholder: 'Due',
+    options: DUE_OPTIONS,
+    appliesTo: [],
+  },
+  {
+    key: 'stats_target',
+    label: 'Target',
+    type: 'text',
+    placeholder: 'e.g. AB',
+    appliesTo: [],
+  },
+  {
+    key: 'stats_algorithm',
+    label: 'Algorithm',
+    type: 'text',
+    placeholder: 'Search algorithm text',
+    appliesTo: [],
+  },
+  {
+    key: 'stats_method',
+    label: 'Method',
+    type: 'select',
+    placeholder: 'Method',
+    options: METHOD_OPTIONS,
+    appliesTo: [],
+  },
+  {
+    key: 'stats_pieceType',
+    label: 'Piece type',
+    type: 'select',
+    placeholder: 'Piece type',
+    options: PIECE_TYPE_OPTIONS,
+    appliesTo: [],
+  },
+  {
+    key: 'stats_verification',
+    label: 'Verification',
+    type: 'select',
+    placeholder: 'Verification',
+    options: VERIFICATION_OPTIONS,
+    appliesTo: [],
+  },
+  {
+    key: 'stats_hint',
+    label: 'Hint',
+    type: 'select',
+    placeholder: 'Hint',
+    options: HINT_OPTIONS,
+    appliesTo: [],
+  },
+  {
+    key: 'stats_session',
+    label: 'Session',
+    type: 'text',
+    placeholder: 'Search session name',
+    appliesTo: [],
+  },
 ];
+
+function pickFilters(keys: readonly string[]): FilterDefinition[] {
+  return keys.flatMap((key) => {
+    const definition = FILTER_DEFINITIONS.find((filter) => filter.key === key);
+    return definition ? [definition] : [];
+  });
+}
+
+export const STATS_MEMO_FILTERS = pickFilters([
+  'stats_pair',
+  'stats_word',
+  'stats_kind',
+  'stats_status',
+  'stats_due',
+]);
+
+export const STATS_ALGORITHM_PERFORMANCE_FILTERS = pickFilters([
+  'stats_target',
+  'stats_algorithm',
+  'stats_method',
+  'stats_pieceType',
+  'stats_verification',
+  'stats_hint',
+]);
+
+export const STATS_ALGORITHM_ATTEMPT_FILTERS = pickFilters([
+  'stats_target',
+  'stats_algorithm',
+  'stats_method',
+  'stats_pieceType',
+  'stats_hint',
+]);
+
+export const STATS_TIMER_SESSION_FILTERS = pickFilters(['stats_session']);
+
+export const STATS_TIMER_SOLVE_FILTERS = pickFilters(['stats_session']);
 
 export function getFiltersForType(pageType: 'memo' | 'algorithm'): FilterDefinition[] {
   return FILTER_DEFINITIONS.filter((f) => f.appliesTo.includes(pageType));
@@ -176,6 +341,7 @@ export function activeFiltersToAlgorithmFilters(filters: ActiveFilter[]): {
   status?: string;
   method?: string;
   pieceType?: string;
+  verification?: string;
 } {
   const result: Record<string, string> = {};
   for (const filter of filters) {
@@ -193,6 +359,7 @@ export function activeFiltersToAlgorithmFilters(filters: ActiveFilter[]): {
     status?: string;
     method?: string;
     pieceType?: string;
+    verification?: string;
   };
 }
 

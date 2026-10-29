@@ -1,9 +1,17 @@
+export type TimerPenalty = "none" | "+2" | "DNF";
+
 export interface TimerSolveLike {
   totalTimeMs: number;
-  penalty?: "none" | "+2" | "DNF";
+  penalty?: TimerPenalty;
+  timestamp?: number;
+  memoTimeMs?: number;
+  execTimeMs?: number;
 }
 
-export function applyPenaltyToTime(totalMs: number, penalty: "none" | "+2" | "DNF"): number {
+export function applyPenaltyToTime(
+  totalMs: number,
+  penalty: TimerPenalty,
+): number {
   if (penalty === "+2") return totalMs + 2000;
   if (penalty === "DNF") return Number.POSITIVE_INFINITY;
   return totalMs;
@@ -24,41 +32,89 @@ export function formatDuration(durationMs: number): string {
   return `${(durationMs / 1000).toFixed(2)}s`;
 }
 
-export function calculateAo5(solves: number[]): number | null {
-  const valid = solves.filter((value) => Number.isFinite(value) && value > 0).sort((a, b) => a - b);
-  if (valid.length < 5) return null;
+export function calculateAverageOfN(
+  solves: readonly number[],
+  count: number,
+): number | null {
+  if (solves.length < count || count < 3) return null;
 
-  const window = valid.slice(Math.max(valid.length - 5, 0));
-  const trimmed = window.slice(1, 4);
+  const window = solves.slice(-count).sort((left, right) => left - right);
+  const trimmed = window.slice(1, -1);
+  if (trimmed.length === 0) return null;
+  if (trimmed.some((value) => !Number.isFinite(value))) {
+    return Number.POSITIVE_INFINITY;
+  }
+
   return trimmed.reduce((sum, value) => sum + value, 0) / trimmed.length;
 }
 
-export function calculateAo12(solves: number[]): number | null {
-  const valid = solves.filter((value) => Number.isFinite(value) && value > 0).sort((a, b) => a - b);
-  if (valid.length < 12) return null;
-
-  const window = valid.slice(Math.max(valid.length - 12, 0));
-  const trimmed = window.slice(1, 11);
-  return trimmed.reduce((sum, value) => sum + value, 0) / trimmed.length;
+export function calculateAo5(solves: readonly number[]): number | null {
+  return calculateAverageOfN(solves, 5);
 }
 
-export function summarizeTimerStats(solves: TimerSolveLike[]) {
-  const numeric = solves
-    .filter((solve) => solve.penalty !== "DNF")
-    .map((solve) => applyPenaltyToTime(solve.totalTimeMs, solve.penalty ?? "none"))
-    .filter((value) => Number.isFinite(value) && value > 0)
-    .sort((a, b) => a - b);
+export function calculateAo12(solves: readonly number[]): number | null {
+  return calculateAverageOfN(solves, 12);
+}
 
-  const bestMs = numeric.length > 0 ? numeric[0] : null;
-  const avgMs = numeric.length > 0 ? numeric.reduce((sum, value) => sum + value, 0) / numeric.length : null;
-  const ao5Ms = calculateAo5(numeric);
-  const ao12Ms = calculateAo12(numeric);
+export function calculateAo100(solves: readonly number[]): number | null {
+  return calculateAverageOfN(solves, 100);
+}
+
+function orderSolves(solves: readonly TimerSolveLike[]): TimerSolveLike[] {
+  const withTimestamps = solves.every(
+    (solve) => typeof solve.timestamp === "number",
+  );
+  if (!withTimestamps) return [...solves];
+
+  return [...solves].sort(
+    (left, right) => (left.timestamp ?? 0) - (right.timestamp ?? 0),
+  );
+}
+
+function averageOf(values: readonly number[]): number | null {
+  if (values.length === 0) return null;
+  return values.reduce((sum, value) => sum + value, 0) / values.length;
+}
+
+export function summarizeTimerStats(solves: readonly TimerSolveLike[]) {
+  const ordered = orderSolves(solves);
+  const effectiveTimes = ordered.map((solve) =>
+    applyPenaltyToTime(solve.totalTimeMs, solve.penalty ?? "none"),
+  );
+  const validTimes = effectiveTimes.filter(
+    (value) => Number.isFinite(value) && value > 0,
+  );
+  const dnfCount = effectiveTimes.filter(
+    (value) => value === Number.POSITIVE_INFINITY,
+  ).length;
+  const splitSolves = ordered.filter(
+    (solve) =>
+      solve.penalty !== "DNF" &&
+      Number.isFinite(solve.memoTimeMs) &&
+      Number.isFinite(solve.execTimeMs) &&
+      (solve.memoTimeMs ?? 0) > 0 &&
+      (solve.execTimeMs ?? 0) > 0,
+  );
+  const sortedValidTimes = [...validTimes].sort((left, right) => left - right);
 
   return {
-    count: numeric.length,
-    bestMs,
-    averageMs: avgMs,
-    ao5Ms,
-    ao12Ms,
+    count: validTimes.length,
+    totalCount: ordered.length,
+    bestMs: sortedValidTimes[0] ?? null,
+    averageMs: averageOf(validTimes),
+    ao5Ms: calculateAo5(effectiveTimes),
+    ao12Ms: calculateAo12(effectiveTimes),
+    ao100Ms: calculateAo100(effectiveTimes),
+    dnfCount,
+    dnfRate: ordered.length > 0 ? dnfCount / ordered.length : 0,
+    averageMemoMs: averageOf(
+      splitSolves.map((solve) => solve.memoTimeMs ?? 0),
+    ),
+    averageExecMs: averageOf(
+      splitSolves.map((solve) => solve.execTimeMs ?? 0),
+    ),
+    splitCount: splitSolves.length,
   };
 }
+
+export type TimerStatsSummary = ReturnType<typeof summarizeTimerStats>;

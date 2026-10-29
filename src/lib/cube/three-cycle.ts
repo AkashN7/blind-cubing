@@ -2,10 +2,16 @@ import type { KPattern } from "cubing/kpuzzle";
 import {
   LETTER_POSITION,
   ORBIT_NAME,
+  PIECE_STICKER_LETTERS,
   letterPermutation,
   type OrbitData,
 } from "./letter-state";
-import { SPEFFZ_LETTERS, type PieceType, type SpeffzLetter } from "./speffz";
+import {
+  SPEFFZ_LETTERS,
+  letterToPiece,
+  type PieceType,
+  type SpeffzLetter,
+} from "./speffz";
 
 export type ThreeCycleKind =
   | "no-op"
@@ -20,7 +26,7 @@ export interface ThreeCycleCheck {
   kind: ThreeCycleKind;
   movementChain: SpeffzLetter[];
   movedPieceCount: number;
-  movedLetters: string;
+  movedPieces: string[];
 }
 
 export function checkThreeCycle(
@@ -34,14 +40,12 @@ export function checkThreeCycle(
   const slotOf = (letter: SpeffzLetter) => LETTER_POSITION[pieceType][letter].slot;
   const expectedSlots = new Set([slotOf(buffer), slotOf(first), slotOf(second)]);
 
-  const movedSlots = orbit.pieces.filter((piece, slot) => piece !== slot);
-  const movedLetters = movedSlots
-    .map((slot) =>
-      SPEFFZ_LETTERS.filter(
-        (letter) => LETTER_POSITION[pieceType][letter].slot === slot,
-      ).join(""),
+  const movedPieceIds = orbit.pieces.filter((piece, slot) => piece !== slot);
+  const movedPieces = movedPieceIds
+    .map((piece) =>
+      letterToPiece(pieceType, PIECE_STICKER_LETTERS[pieceType][piece][0]),
     )
-    .join("");
+    .sort();
 
   const occupant = letterPermutation(pieceType, orbit);
   const movement = {} as Record<SpeffzLetter, SpeffzLetter>;
@@ -58,19 +62,19 @@ export function checkThreeCycle(
 
   const base = {
     movementChain,
-    movedPieceCount: movedSlots.length,
-    movedLetters,
+    movedPieceCount: movedPieces.length,
+    movedPieces,
   };
 
-  if (movedSlots.length === 0) {
+  if (movedPieceIds.length === 0) {
     return { kind: "no-op", ...base };
   }
   if (slotOf(first) === slotOf(second)) {
     return { kind: "same-piece", ...base };
   }
   if (
-    movedSlots.length === 3 &&
-    movedSlots.every((slot) => expectedSlots.has(slot))
+    movedPieceIds.length === 3 &&
+    movedPieceIds.every((piece) => expectedSlots.has(piece))
   ) {
     if (
       movementChain[0] === first &&
@@ -88,7 +92,7 @@ export function checkThreeCycle(
     }
     return { kind: "mismatched-cycle", ...base };
   }
-  if (movedSlots.length === 3) {
+  if (movedPieceIds.length === 3) {
     return { kind: "wrong-cycle", ...base };
   }
   return { kind: "side-effects", ...base };

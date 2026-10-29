@@ -142,7 +142,10 @@ export function FilterBuilder({
                     value={filter.value}
                     onValueChange={(newValue) => updateFilterValue(index, newValue)}
                   >
-                    <SelectTrigger className="w-[160px] h-6">
+                    <SelectTrigger
+                      className="w-[160px] h-6"
+                      aria-label={def?.label ?? filter.key}
+                    >
                       <SelectValue placeholder={def?.placeholder} />
                     </SelectTrigger>
                     <SelectContent>

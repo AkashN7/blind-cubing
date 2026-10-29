@@ -17,9 +17,14 @@ const FEATURES = [
     body: "Reference and train Old Pochmann, M2, and 3-Style algs for any buffer.",
   },
   {
+    to: "/algorithms/validator",
+    title: "Algorithm validator",
+    body: "Verify custom algorithms for any buffer, including bracket-less commutators.",
+  },
+  {
     to: "/scramble-trainer",
     title: "Scramble trainer",
-    body: "Trace a scramble, submit memo, and get piece-level verification.",
+    body: "Trace a scramble, check edges, corners, flips, and twists separately, or reveal the full memo.",
   },
   {
     to: "/timer",
@@ -44,15 +49,15 @@ const QUICK_START_STEPS = [
   },
   {
     title: "Drill your algorithms",
-    description: "Open Algorithms to browse the reference. Switch methods, piece types, and buffers. Use the Algorithm Trainer with progressive hints (←/→ arrows) to practice execution. Mark 'I got it' or 'Needs work' to drive the SM-2 schedule.",
+    description: "Open Algorithms to browse the reference. Switch methods, piece types, and buffers. Use the Algorithm Trainer with progressive hints (←/→ arrows) to practice execution. Mark 'I got it' or 'Needs work' to drive the SM-2 schedule. Use the Algorithm Validator to verify custom algorithms for any buffer.",
   },
   {
     title: "Practice full scrambles",
-    description: "Use the Scramble Trainer: generate a scramble, trace the memo, and submit for verification. The engine shows exactly which targets you missed, parity issues, or cycle errors. Reveal the full solution to study the correct cycles.",
+    description: "Use the Scramble Trainer: generate a 333bf scramble, trace the memo, and verify edges, corners, flips, and twists separately. The engine shows exactly which targets you missed and explains the cycles. Reveal the full memo to study it.",
   },
   {
     title: "Time your solves",
-    description: "Open the Timer. Hold Space to inspect (red → green), release to start memo, press Space again to split to execution, press any key to stop. Penalties (+2, DNF) and notes are supported. Sessions keep independent stats.",
+    description: "Open the Timer. Hold Space to arm the timer, release to start memo, press Space to split to execution, then press Space again to stop. Apply +2, DNF, and notes from a solve's details, and keep independent stats per session.",
   },
   {
     title: "Track progress",

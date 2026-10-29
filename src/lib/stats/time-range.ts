@@ -1,0 +1,207 @@
+export type StatsRange = "all" | "7d" | "30d" | "90d" | "365d";
+export type TimeBucketUnit = "day" | "week" | "month";
+
+export interface StatsRangeOption {
+  value: StatsRange;
+  label: string;
+}
+
+export interface TimeWindow {
+  start: number;
+  end: number;
+}
+
+export interface TimeBucket {
+  key: string;
+  label: string;
+  start: number;
+  end: number;
+}
+
+export interface TimeBucketSeries {
+  unit: TimeBucketUnit;
+  buckets: TimeBucket[];
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export const STATS_RANGE_OPTIONS: StatsRangeOption[] = [
+  { value: "all", label: "All time" },
+  { value: "7d", label: "Last 7 days" },
+  { value: "30d", label: "Last 30 days" },
+  { value: "90d", label: "Last 90 days" },
+  { value: "365d", label: "Last 365 days" },
+];
+
+export function rangeDurationMs(range: StatsRange): number | null {
+  switch (range) {
+    case "7d":
+      return 7 * DAY_MS;
+    case "30d":
+      return 30 * DAY_MS;
+    case "90d":
+      return 90 * DAY_MS;
+    case "365d":
+      return 365 * DAY_MS;
+    default:
+      return null;
+  }
+}
+
+export function rangeStart(range: StatsRange, now = Date.now()): number | null {
+  const duration = rangeDurationMs(range);
+  return duration === null ? null : now - duration;
+}
+
+export function isInRange(
+  timestamp: number,
+  range: StatsRange,
+  now = Date.now(),
+): boolean {
+  const start = rangeStart(range, now);
+  return timestamp <= now && (start === null || timestamp >= start);
+}
+
+export function filterByRange<T extends { timestamp: number }>(
+  items: readonly T[],
+  range: StatsRange,
+  now = Date.now(),
+): T[] {
+  const start = rangeStart(range, now);
+  return items.filter(
+    (item) => item.timestamp <= now && (start === null || item.timestamp >= start),
+  );
+}
+
+export function previousTimeWindow(
+  range: StatsRange,
+  now = Date.now(),
+): TimeWindow | null {
+  const duration = rangeDurationMs(range);
+  if (duration === null) return null;
+  return {
+    start: now - duration * 2,
+    end: now - duration - 1,
+  };
+}
+
+export function filterByWindow<T extends { timestamp: number }>(
+  items: readonly T[],
+  window: TimeWindow,
+): T[] {
+  return items.filter(
+    (item) => item.timestamp >= window.start && item.timestamp <= window.end,
+  );
+}
+
+function startOfDay(timestamp: number): number {
+  const date = new Date(timestamp);
+  date.setHours(0, 0, 0, 0);
+  return date.getTime();
+}
+
+function startOfWeek(timestamp: number): number {
+  const date = new Date(startOfDay(timestamp));
+  const daysSinceMonday = (date.getDay() + 6) % 7;
+  date.setDate(date.getDate() - daysSinceMonday);
+  date.setHours(0, 0, 0, 0);
+  return date.getTime();
+}
+
+function startOfMonth(timestamp: number): number {
+  const date = new Date(timestamp);
+  return new Date(date.getFullYear(), date.getMonth(), 1).getTime();
+}
+
+function normalizeBucketStart(timestamp: number, unit: TimeBucketUnit): number {
+  if (unit === "day") return startOfDay(timestamp);
+  if (unit === "week") return startOfWeek(timestamp);
+  return startOfMonth(timestamp);
+}
+
+function nextBucketStart(timestamp: number, unit: TimeBucketUnit): number {
+  const date = new Date(timestamp);
+  if (unit === "day") {
+    date.setDate(date.getDate() + 1);
+    return date.getTime();
+  }
+  if (unit === "week") {
+    date.setDate(date.getDate() + 7);
+    return date.getTime();
+  }
+  return new Date(date.getFullYear(), date.getMonth() + 1, 1).getTime();
+}
+
+function localKey(timestamp: number, unit: TimeBucketUnit): string {
+  const date = new Date(timestamp);
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  if (unit === "month") return `${year}-${month}`;
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function bucketLabel(timestamp: number, unit: TimeBucketUnit): string {
+  if (unit === "month") {
+    return new Intl.DateTimeFormat(undefined, {
+      month: "short",
+      year: "2-digit",
+    }).format(new Date(timestamp));
+  }
+  return new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+  }).format(new Date(timestamp));
+}
+
+export function chooseBucketUnit(spanMs: number): TimeBucketUnit {
+  if (spanMs <= 62 * DAY_MS) return "day";
+  if (spanMs <= 400 * DAY_MS) return "week";
+  return "month";
+}
+
+export function buildTimeBuckets(
+  range: StatsRange,
+  timestamps: readonly number[],
+  now = Date.now(),
+): TimeBucketSeries {
+  const rangeBegin = rangeStart(range, now);
+  const earliestTimestamp =
+    timestamps.length > 0 ? Math.min(...timestamps) : null;
+  const startTimestamp = rangeBegin ?? earliestTimestamp;
+
+  if (startTimestamp === null || startTimestamp > now) {
+    return { unit: "day", buckets: [] };
+  }
+
+  const unit = chooseBucketUnit(now - startTimestamp);
+  const buckets: TimeBucket[] = [];
+  let cursor = normalizeBucketStart(startTimestamp, unit);
+
+  while (cursor <= now && buckets.length < 1000) {
+    const next = nextBucketStart(cursor, unit);
+    buckets.push({
+      key: localKey(cursor, unit),
+      label: bucketLabel(cursor, unit),
+      start: cursor,
+      end: next - 1,
+    });
+    cursor = next;
+  }
+
+  return { unit, buckets };
+}
+
+export function getTimeBucketKey(
+  timestamp: number,
+  unit: TimeBucketUnit,
+): string {
+  return localKey(normalizeBucketStart(timestamp, unit), unit);
+}
+
+export function getRangeLabel(range: StatsRange): string {
+  return (
+    STATS_RANGE_OPTIONS.find((option) => option.value === range)?.label ??
+    "All time"
+  );
+}
