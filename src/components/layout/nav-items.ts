@@ -1,6 +1,7 @@
 import type { LucideIcon } from "lucide-react";
 import {
   BookOpen,
+  Box,
   Clock,
   Home,
   LayoutGrid,
@@ -65,6 +66,12 @@ export const NAV_ITEMS: NavItem[] = [
       { to: "/algorithms/train", label: "Algorithm trainer" },
       { to: "/algorithms/validator", label: "Algorithm validator" },
     ],
+  },
+  {
+    kind: "link",
+    to: "/cubie-trainer",
+    label: "Cubie trainer",
+    icon: Box,
   },
   {
     kind: "link",

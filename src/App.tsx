@@ -5,6 +5,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { AlgorithmManager } from "@/pages/algorithms/AlgorithmManager";
 import { AlgorithmTrainer } from "@/pages/algorithms/AlgorithmTrainer";
 import { AlgorithmValidator } from "@/pages/algorithms/AlgorithmValidator";
+import { CubieTrainer } from "@/pages/cubie/CubieTrainer";
 import { HomePage } from "@/pages/Home";
 import { LearnIndex } from "@/pages/learn/LearnIndex";
 import { MemoManager } from "@/pages/memo/MemoManager";
@@ -35,6 +36,7 @@ export function App() {
           <Route path="algorithms" element={<AlgorithmManager />} />
           <Route path="algorithms/train" element={<AlgorithmTrainer />} />
           <Route path="algorithms/validator" element={<AlgorithmValidator />} />
+          <Route path="cubie-trainer" element={<CubieTrainer />} />
           <Route path="scramble-trainer" element={<ScrambleTrainer />} />
           <Route path="timer" element={<TimerPage />} />
           <Route

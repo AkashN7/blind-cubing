@@ -53,6 +53,36 @@ describe("parity edge swap settings", () => {
   });
 });
 
+describe("memo training mode", () => {
+  beforeEach(() => {
+    stubColorScheme(false);
+    useSettingsStore.getState().resetSettings();
+  });
+
+  it("defaults to Pair → Word and persists the selected direction", () => {
+    expect(useSettingsStore.getState().memoTrainingMode).toBe("pair-to-word");
+
+    useSettingsStore.getState().setMemoTrainingMode("word-to-pair");
+
+    expect(useSettingsStore.getState().memoTrainingMode).toBe("word-to-pair");
+  });
+});
+
+describe("cubie training mode", () => {
+  beforeEach(() => {
+    stubColorScheme(false);
+    useSettingsStore.getState().resetSettings();
+  });
+
+  it("defaults to both pieces and persists the selected mode", () => {
+    expect(useSettingsStore.getState().cubieTrainingMode).toBe("both");
+
+    useSettingsStore.getState().setCubieTrainingMode("corners");
+
+    expect(useSettingsStore.getState().cubieTrainingMode).toBe("corners");
+  });
+});
+
 describe("theme preference", () => {
   beforeEach(() => {
     stubColorScheme(false);

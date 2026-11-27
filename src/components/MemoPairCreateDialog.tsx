@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
-import { resetReviewState } from "@/lib/algorithms/spaced-repetition";
+import { createDefaultMemoProgress } from "@/lib/memo/memo-progress";
 
 interface MemoPairCreateDialogProps {
   open: boolean;
@@ -44,10 +44,7 @@ export function MemoPairCreateDialog({ open, onOpenChange }: MemoPairCreateDialo
         id,
         word: word.trim(),
         notes: notes.trim(),
-        ...resetReviewState(),
-        status: "new",
-        correctCount: 0,
-        incorrectCount: 0,
+        progress: createDefaultMemoProgress(),
       });
       toast.success(`Added letter pair ${id}`);
       setPairId("");

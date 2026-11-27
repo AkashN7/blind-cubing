@@ -1,8 +1,9 @@
-import { Plus, Trash2 } from "lucide-react";
+import { Plus, RotateCcw, Trash2 } from "lucide-react";
 import { Link } from "react-router";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { CsvImportDialog } from "@/components/CsvImportDialog";
+import { ExternalAlternativesLink } from "@/components/ExternalAlternativesLink";
 import { SubsetEditorDialog } from "@/components/SubsetEditorDialog";
 import { MemoPairCreateDialog } from "@/components/MemoPairCreateDialog";
 import { FilterBuilder } from "@/components/FilterBuilder";
@@ -22,15 +23,23 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { db, type MemoPair } from "@/db/database";
 import { useMemoPairs, useResolvedMemoSubsets } from "@/db/hooks";
 import { exportMemoCsv, type MemoCsvRow } from "@/lib/csv/memo-csv";
+import { buildColpiUrl } from "@/lib/cube/community-links";
+import { formatReviewDue } from "@/lib/algorithms/spaced-repetition";
 import {
-  formatReviewDue,
-  resetReviewState,
-} from "@/lib/algorithms/spaced-repetition";
+  MEMO_TRAINING_MODE_LABELS,
+  createDefaultMemoProgress,
+  isMemoTrainingMode,
+  resolveMemoProgress,
+  resetAllMemoProgress,
+  resetMemoProgressForMode,
+} from "@/lib/memo/memo-progress";
 import { filterMemoPairs } from "@/lib/training/filters";
 import { activeFiltersToMemoFilters, getFiltersForType, type ActiveFilter } from "@/lib/filters/filter-definitions";
+import { useSettingsStore } from "@/stores/settings-store";
 import { useTrainerStore } from "@/stores/trainer-store";
 
 const EMPTY_SUBSET_IDS: string[] = [];
@@ -45,6 +54,10 @@ export function MemoManager() {
   } = useResolvedMemoSubsets(pairs);
   const activeSubsetId = useTrainerStore((state) => state.activeSubsetId);
   const setActiveSubsetId = useTrainerStore((state) => state.setActiveSubsetId);
+  const memoTrainingMode = useSettingsStore((state) => state.memoTrainingMode);
+  const setMemoTrainingMode = useSettingsStore(
+    (state) => state.setMemoTrainingMode,
+  );
   const [csvDialogOpen, setCsvDialogOpen] = useState(false);
   const [pairCreateOpen, setPairCreateOpen] = useState(false);
   const [subsetEditorOpen, setSubsetEditorOpen] = useState(false);
@@ -59,8 +72,9 @@ export function MemoManager() {
       id: pair.id,
       label: pair.id,
       secondaryLabel: pair.word,
+      status: resolveMemoProgress(pair, memoTrainingMode).status,
     }));
-  }, [pairs]);
+  }, [memoTrainingMode, pairs]);
 
   useEffect(() => {
     if (activeSubsetId && subsetsLoaded && !activeSubset) {
@@ -77,8 +91,8 @@ export function MemoManager() {
   const filterObj = useMemo(() => activeFiltersToMemoFilters(filters), [filters]);
 
   const visiblePairs = useMemo(() => {
-    return filterMemoPairs(pairsInActiveSubset, filterObj);
-  }, [pairsInActiveSubset, filterObj]);
+    return filterMemoPairs(pairsInActiveSubset, filterObj, memoTrainingMode);
+  }, [memoTrainingMode, pairsInActiveSubset, filterObj]);
 
   const updatePair = async (id: string, patch: Partial<MemoPair>) => {
     try {
@@ -92,8 +106,32 @@ export function MemoManager() {
     if (word === pair.word) return;
     await updatePair(pair.id, {
       word,
-      ...resetReviewState(),
+      progress: resetAllMemoProgress(pair),
     });
+  };
+
+  const resetPairLearning = async (pair: MemoPair) => {
+    const modeLabel = MEMO_TRAINING_MODE_LABELS[memoTrainingMode];
+    if (
+      !window.confirm(
+        `Reset ${modeLabel} learning status and stats for letter pair ${pair.id}? This cannot be undone.`,
+      )
+    ) {
+      return;
+    }
+
+    try {
+      await db.memoPairs.update(pair.id, {
+        progress: resetMemoProgressForMode(pair, memoTrainingMode, {
+          resetStats: true,
+        }),
+      });
+      toast.success(
+        `Reset ${modeLabel} learning status and stats for letter pair ${pair.id}`,
+      );
+    } catch {
+      toast.error(`Could not reset letter pair ${pair.id}.`);
+    }
   };
 
   const saveSubset = async (name: string, selectedIds: string[]) => {
@@ -188,22 +226,23 @@ export function MemoManager() {
 
     const nextRows = rows.map((row) => {
       const existing = rowMap.get(row.id);
+      const wordChanged =
+        existing !== undefined &&
+        row.word !== undefined &&
+        row.word !== existing.word;
+      const progress = !existing
+        ? createDefaultMemoProgress()
+        : wordChanged
+          ? resetAllMemoProgress(existing)
+          : {
+              "pair-to-word": resolveMemoProgress(existing, "pair-to-word"),
+              "word-to-pair": resolveMemoProgress(existing, "word-to-pair"),
+            };
       return {
         id: row.id,
         word: row.word ?? existing?.word ?? "",
         notes: row.notes ?? existing?.notes ?? "",
-        correctCount: existing?.correctCount ?? 0,
-        incorrectCount: existing?.incorrectCount ?? 0,
-        ...(existing && (row.word === undefined || row.word === existing.word)
-          ? {
-              status: existing.status,
-              lastReviewed: existing.lastReviewed,
-              nextReviewAt: existing.nextReviewAt,
-              easeFactor: existing.easeFactor,
-              interval: existing.interval,
-              repetitions: existing.repetitions,
-            }
-          : resetReviewState()),
+        progress,
       } satisfies MemoPair;
     });
 
@@ -257,7 +296,8 @@ export function MemoManager() {
         <CardHeader className="shrink-0 p-4 sm:p-6">
           <CardTitle>Browse and edit</CardTitle>
           <CardDescription>
-            {visiblePairs.length} results in {activeSubset?.name ?? "all pairs"}.
+            {visiblePairs.length} results in {activeSubset?.name ?? "all pairs"} ·{" "}
+            {MEMO_TRAINING_MODE_LABELS[memoTrainingMode]} progress.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-1 flex-col gap-3 p-4 pt-0 sm:gap-4 sm:p-6 sm:pt-0">
@@ -338,17 +378,34 @@ export function MemoManager() {
           />
 
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setPairCreateOpen(true)}
+            <Tabs
+              value={memoTrainingMode}
+              onValueChange={(value) => {
+                if (isMemoTrainingMode(value)) setMemoTrainingMode(value);
+              }}
             >
-              <Plus className="size-4" />
-              Add letter pair
-            </Button>
-            <Button type="button" variant="outline" onClick={() => setCsvDialogOpen(true)}>
-              Import / Export CSV
-            </Button>
+              <TabsList aria-label="Memo manager direction">
+                <TabsTrigger value="pair-to-word">
+                  {MEMO_TRAINING_MODE_LABELS["pair-to-word"]}
+                </TabsTrigger>
+                <TabsTrigger value="word-to-pair">
+                  {MEMO_TRAINING_MODE_LABELS["word-to-pair"]}
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setPairCreateOpen(true)}
+              >
+                <Plus className="size-4" />
+                Add letter pair
+              </Button>
+              <Button type="button" variant="outline" onClick={() => setCsvDialogOpen(true)}>
+                Import / Export CSV
+              </Button>
+            </div>
           </div>
 
           <div className="min-h-32 flex-1 overflow-auto rounded-md border [contain:size]">
@@ -364,10 +421,25 @@ export function MemoManager() {
                   </tr>
                 </thead>
                 <tbody>
-                  {visiblePairs.map((pair) => (
+                  {visiblePairs.map((pair) => {
+                    const progress = resolveMemoProgress(
+                      pair,
+                      memoTrainingMode,
+                    );
+                    const colpiUrl = buildColpiUrl(pair.id);
+                    return (
                     <tr key={pair.id} className="border-t">
                       <td className="px-3 py-2 align-middle font-mono text-base font-semibold text-foreground">
-                        {pair.id}
+                        {colpiUrl ? (
+                          <ExternalAlternativesLink
+                            href={colpiUrl}
+                            label={pair.id}
+                            source="CoLPI"
+                            description="Find alternative memo words"
+                          />
+                        ) : (
+                          pair.id
+                        )}
                       </td>
                       <td className="px-3 py-2 align-middle">
                         <Input
@@ -388,29 +460,42 @@ export function MemoManager() {
                         />
                       </td>
                       <td className="whitespace-nowrap px-3 py-2 align-middle text-muted-foreground">
-                        {pair.correctCount ?? 0} ✓ / {pair.incorrectCount ?? 0} ✕
+                        {progress.correctCount} ✓ / {progress.incorrectCount} ✕
                       </td>
                       <td className="whitespace-nowrap px-3 py-2 align-middle text-muted-foreground">
-                        <span className="capitalize">{pair.status ?? "new"}</span>
-                        {pair.status !== "new" && pair.nextReviewAt !== undefined && (
+                        <span className="capitalize">{progress.status}</span>
+                        {progress.status !== "new" && progress.nextReviewAt !== undefined && (
                           <span className="ml-1">
-                            · {formatReviewDue(pair.nextReviewAt)}
+                            · {formatReviewDue(progress.nextReviewAt)}
                           </span>
                         )}
                       </td>
                       <td className="px-3 py-2 align-middle">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          aria-label={`Delete pair ${pair.id}`}
-                          onClick={() => void deletePair(pair.id)}
-                        >
-                          <Trash2 className="size-4" />
-                        </Button>
+                        <div className="flex items-center gap-1">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            aria-label={`Reset pair ${pair.id} ${MEMO_TRAINING_MODE_LABELS[memoTrainingMode]} learning status and stats`}
+                            title={`Reset ${MEMO_TRAINING_MODE_LABELS[memoTrainingMode]} learning status and stats to new`}
+                            onClick={() => void resetPairLearning(pair)}
+                          >
+                            <RotateCcw className="size-4" />
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            aria-label={`Delete pair ${pair.id}`}
+                            onClick={() => void deletePair(pair.id)}
+                          >
+                            <Trash2 className="size-4" />
+                          </Button>
+                        </div>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
           </div>

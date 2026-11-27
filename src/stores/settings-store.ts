@@ -1,5 +1,10 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import type { MemoTrainingMode } from "@/db/database";
+import {
+  isCubieTrainingMode,
+  type CubieTrainingMode,
+} from "@/lib/cube/cubie-trainer";
 import {
   DEFAULT_BUFFERS,
   SPEFFZ_LETTERS,
@@ -7,6 +12,7 @@ import {
   type BldMethod,
   type SpeffzLetter,
 } from "@/lib/cube/speffz";
+import { isMemoTrainingMode } from "@/lib/memo/memo-progress";
 
 export type ThemePreference = "light" | "dark" | "system";
 export type FlashcardOrder = "random" | "sequential" | "srs";
@@ -75,6 +81,8 @@ export interface SettingsState {
   timerHoldDurationMs: number;
   timerMultiPhase: boolean;
   flashcardOrder: FlashcardOrder;
+  memoTrainingMode: MemoTrainingMode;
+  cubieTrainingMode: CubieTrainingMode;
   colorScheme: ColorScheme;
   sidebarCollapsed: boolean;
   setTheme: (theme: ThemePreference) => void;
@@ -86,6 +94,8 @@ export interface SettingsState {
   setTimerHoldDurationMs: (ms: number) => void;
   setTimerMultiPhase: (enabled: boolean) => void;
   setFlashcardOrder: (order: FlashcardOrder) => void;
+  setMemoTrainingMode: (mode: MemoTrainingMode) => void;
+  setCubieTrainingMode: (mode: CubieTrainingMode) => void;
   setColorScheme: (scheme: ColorScheme) => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
   resetSettings: () => void;
@@ -100,6 +110,8 @@ const defaultSettings = {
   timerHoldDurationMs: 300,
   timerMultiPhase: true,
   flashcardOrder: "random" as FlashcardOrder,
+  memoTrainingMode: "pair-to-word" as MemoTrainingMode,
+  cubieTrainingMode: "both" as CubieTrainingMode,
   colorScheme: "wca" as ColorScheme,
   sidebarCollapsed: false,
 };
@@ -159,6 +171,9 @@ export const useSettingsStore = create<SettingsState>()(
         set({ timerHoldDurationMs }),
       setTimerMultiPhase: (timerMultiPhase) => set({ timerMultiPhase }),
       setFlashcardOrder: (flashcardOrder) => set({ flashcardOrder }),
+      setMemoTrainingMode: (memoTrainingMode) => set({ memoTrainingMode }),
+      setCubieTrainingMode: (cubieTrainingMode) =>
+        set({ cubieTrainingMode }),
       setColorScheme: (colorScheme) => set({ colorScheme }),
       setSidebarCollapsed: (sidebarCollapsed) => set({ sidebarCollapsed }),
       resetSettings: () => {
@@ -179,6 +194,12 @@ export const useSettingsStore = create<SettingsState>()(
 
         return {
           ...merged,
+          memoTrainingMode: isMemoTrainingMode(merged.memoTrainingMode)
+            ? merged.memoTrainingMode
+            : defaultSettings.memoTrainingMode,
+          cubieTrainingMode: isCubieTrainingMode(merged.cubieTrainingMode)
+            ? merged.cubieTrainingMode
+            : defaultSettings.cubieTrainingMode,
           edgeBuffer,
           parityEdgeSwap: isParityEdgeSwap(merged.parityEdgeSwap, edgeBuffer)
             ? merged.parityEdgeSwap

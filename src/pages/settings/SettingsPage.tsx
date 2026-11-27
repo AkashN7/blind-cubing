@@ -25,6 +25,11 @@ import { cn } from "@/lib/utils";
 import { METHOD_LABELS } from "@/lib/algorithms/method-labels";
 import type { BldMethod } from "@/lib/cube/speffz";
 import {
+  isMemoTrainingMode,
+  normalizeMemoPairRecord,
+  normalizeMemoReviewEvent,
+} from "@/lib/memo/memo-progress";
+import {
   isBldMethod,
   isColorScheme,
   isFlashcardOrder,
@@ -116,6 +121,12 @@ export function SettingsPage() {
         ) {
           settings.setFlashcardOrder(next.flashcardOrder);
         }
+        if (
+          typeof next.memoTrainingMode === "string" &&
+          isMemoTrainingMode(next.memoTrainingMode)
+        ) {
+          settings.setMemoTrainingMode(next.memoTrainingMode);
+        }
         if (typeof next.colorScheme === "string" && isColorScheme(next.colorScheme)) {
           settings.setColorScheme(next.colorScheme);
         }
@@ -124,7 +135,11 @@ export function SettingsPage() {
       await db.transaction("rw", db.tables, async () => {
         if (parsed.memoPairs) {
           await db.memoPairs.clear();
-          await db.memoPairs.bulkAdd(parsed.memoPairs as never);
+          await db.memoPairs.bulkAdd(
+            parsed.memoPairs
+              .map(normalizeMemoPairRecord)
+              .filter((pair) => pair.id.length > 0),
+          );
         }
         if (parsed.algorithms) {
           await db.algorithms.clear();
@@ -144,7 +159,9 @@ export function SettingsPage() {
         }
         if (parsed.memoReviews) {
           await db.memoReviews.clear();
-          await db.memoReviews.bulkAdd(parsed.memoReviews as never);
+          await db.memoReviews.bulkAdd(
+            parsed.memoReviews.map(normalizeMemoReviewEvent),
+          );
         } else if (parsed.memoPairs) {
           await db.memoReviews.clear();
         }
@@ -397,6 +414,7 @@ function pickSettings(state: ReturnType<typeof useSettingsStore.getState>) {
     timerHoldDurationMs,
     timerMultiPhase,
     flashcardOrder,
+    memoTrainingMode,
     colorScheme,
   } = state;
   return {
@@ -408,6 +426,7 @@ function pickSettings(state: ReturnType<typeof useSettingsStore.getState>) {
     timerHoldDurationMs,
     timerMultiPhase,
     flashcardOrder,
+    memoTrainingMode,
     colorScheme,
   };
 }

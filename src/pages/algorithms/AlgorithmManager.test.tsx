@@ -15,6 +15,7 @@ const {
   algorithmUpdate,
   algorithmTransaction,
   deleteAlgorithmSolveMock,
+  deleteAllAlgorithmSolvesMock,
   verifyStoredAlgorithmMock,
   toastSuccess,
   toastError,
@@ -76,6 +77,7 @@ const {
     >((...args) => args[2]()),
     verifyStoredAlgorithmMock: vi.fn(),
     deleteAlgorithmSolveMock: vi.fn(),
+    deleteAllAlgorithmSolvesMock: vi.fn(),
     toastSuccess: vi.fn(),
     toastError: vi.fn(),
   };
@@ -124,6 +126,7 @@ vi.mock("@/lib/algorithms/algorithm-verification", async (importOriginal) => {
 
 vi.mock("@/lib/algorithms/algorithm-training", () => ({
   deleteAlgorithmSolve: deleteAlgorithmSolveMock,
+  deleteAllAlgorithmSolves: deleteAllAlgorithmSolvesMock,
 }));
 
 vi.mock("sonner", () => ({
@@ -157,7 +160,7 @@ async function addFirstLetterFilter() {
     target: { value: "first" },
   });
   fireEvent.click(screen.getByRole("button", { name: /^First letter$/ }));
-  fireEvent.change(screen.getByPlaceholderText("A–X"), {
+  fireEvent.change(screen.getByPlaceholderText("A, X, D"), {
     target: { value: "A" },
   });
 }
@@ -175,6 +178,7 @@ describe("AlgorithmManager", () => {
     algorithmTransaction.mockClear();
     verifyStoredAlgorithmMock.mockReset();
     deleteAlgorithmSolveMock.mockReset();
+    deleteAllAlgorithmSolvesMock.mockReset();
     toastSuccess.mockClear();
     toastError.mockClear();
   });
@@ -214,6 +218,30 @@ describe("AlgorithmManager", () => {
     expect(screen.getByText("Default")).toBeTruthy();
   });
 
+  it("links 3-Style targets to BLDDB alternatives in a new tab", () => {
+    renderManager();
+
+    const link = screen.getByRole("link", {
+      name: "Find alternative algorithms for BC on BLDDB (opens in a new tab)",
+    });
+    expect(link.getAttribute("href")).toBe(
+      "https://v2.blddb.net/edge?position=UB-UR-UF&mode=manmade",
+    );
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+  });
+
+  it("does not link OP targets to BLDDB", () => {
+    renderManager();
+
+    expect(
+      screen.queryByRole("link", {
+        name: /Find alternative algorithms for AC on BLDDB/,
+      }),
+    ).toBeNull();
+    expect(screen.getByText("AC")).toBeTruthy();
+  });
+
   it("shows verification states and hides verify actions for unsupported methods", () => {
     renderManager();
 
@@ -236,6 +264,21 @@ describe("AlgorithmManager", () => {
     expect(rows).toHaveLength(25);
     expect(within(rows[1]).getByText("AA")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Verify all (23)" })).toBeTruthy();
+  });
+
+  it("matches any comma-separated target first letter using filter builder", async () => {
+    const user = userEvent.setup();
+    renderManager();
+
+    await screen.findByRole("button", { name: "Add filter" });
+    await user.click(screen.getByRole("button", { name: "Add filter" }));
+    await user.type(screen.getByPlaceholderText("Search filters..."), "first");
+    await user.click(screen.getByRole("button", { name: /^First letter$/ }));
+    await user.type(screen.getByPlaceholderText("A, X, D"), "A, B");
+
+    expect(screen.getAllByRole("row")).toHaveLength(49);
+    expect(screen.getByText("48 algorithms")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Verify all (47)" })).toBeTruthy();
   });
 
   it("filters algorithms by verification state", async () => {
@@ -414,6 +457,33 @@ describe("AlgorithmManager", () => {
       expect(deleteAlgorithmSolveMock).toHaveBeenCalledWith(7),
     );
     expect(toastSuccess).toHaveBeenCalledWith("Attempt deleted");
+    confirmSpy.mockRestore();
+  });
+
+  it("confirms before deleting all attempts and resetting the algorithm's learning status", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+    renderManager();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Show attempt history for AA" }),
+    );
+    const deleteAllButton = screen.getByRole("button", { name: "Delete all" });
+    fireEvent.click(deleteAllButton);
+
+    expect(confirmSpy).toHaveBeenCalledWith(
+      "Delete all 1 attempts for AA? This will reset its learning status and cannot be undone.",
+    );
+    expect(deleteAllAlgorithmSolvesMock).not.toHaveBeenCalled();
+
+    confirmSpy.mockReturnValue(true);
+    fireEvent.click(deleteAllButton);
+
+    await waitFor(() =>
+      expect(deleteAllAlgorithmSolvesMock).toHaveBeenCalledWith(algorithms[0].id),
+    );
+    expect(toastSuccess).toHaveBeenCalledWith(
+      "All attempts deleted and learning status reset",
+    );
     confirmSpy.mockRestore();
   });
 });

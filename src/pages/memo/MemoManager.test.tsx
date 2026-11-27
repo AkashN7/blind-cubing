@@ -1,7 +1,13 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router";
+import type {
+  MemoPair,
+  MemoTrainingMode,
+  MemoTrainingProgress,
+} from "@/db/database";
+import { useSettingsStore } from "@/stores/settings-store";
 import { MemoManager } from "./MemoManager";
 
 const {
@@ -25,10 +31,22 @@ const {
     toastErrorMock: vi.fn(),
   }));
 
-const pairs = [
-  {
-    id: "AB",
-    word: "Apple",
+function progress(
+  overrides: Partial<MemoTrainingProgress> = {},
+): MemoTrainingProgress {
+  return {
+    status: "new",
+    interval: 0,
+    easeFactor: 2.5,
+    repetitions: 0,
+    correctCount: 0,
+    incorrectCount: 0,
+    ...overrides,
+  };
+}
+
+const abProgress: Record<MemoTrainingMode, MemoTrainingProgress> = {
+  "pair-to-word": progress({
     status: "reviewing",
     lastReviewed: 100,
     nextReviewAt: 200,
@@ -37,8 +55,32 @@ const pairs = [
     repetitions: 3,
     correctCount: 4,
     incorrectCount: 1,
+  }),
+  "word-to-pair": progress({
+    status: "learning",
+    lastReviewed: 50,
+    nextReviewAt: 60,
+    interval: 2,
+    repetitions: 2,
+    correctCount: 3,
+    incorrectCount: 2,
+  }),
+};
+
+const pairs: MemoPair[] = [
+  {
+    id: "AB",
+    word: "Apple",
+    progress: abProgress,
   },
-  { id: "AC", word: "Acorn", status: "new", correctCount: 0, incorrectCount: 0 },
+  {
+    id: "AC",
+    word: "Acorn",
+    progress: {
+      "pair-to-word": progress(),
+      "word-to-pair": progress(),
+    },
+  },
 ];
 const subset = {
   id: "memo-favorites",
@@ -137,6 +179,7 @@ describe("MemoManager", () => {
     vi.clearAllMocks();
     trainerState.activeSubsetId = "memo-favorites";
     getPairMock.mockImplementation(async (id: string) => pairs.find((pair) => pair.id === id));
+    useSettingsStore.setState({ memoTrainingMode: "pair-to-word" });
   });
 
   const renderManager = () =>
@@ -188,6 +231,34 @@ describe("MemoManager", () => {
 
     expect(screen.getByText("All pairs")).toBeTruthy();
     expect(screen.getByText("Default")).toBeTruthy();
+  });
+
+  it("matches any comma-separated first letter using filter builder", async () => {
+    trainerState.activeSubsetId = null;
+    const user = userEvent.setup();
+    renderManager();
+
+    await user.click(screen.getByRole("button", { name: "Add filter" }));
+    await user.type(screen.getByPlaceholderText("Search filters..."), "first");
+    await user.click(screen.getByRole("button", { name: /^First letter$/ }));
+    await user.type(screen.getByPlaceholderText("A, X, D"), "A, B");
+
+    expect(screen.getByText(/2 results in all pairs/)).toBeTruthy();
+    expect(screen.getByText("AB")).toBeTruthy();
+    expect(screen.getByText("AC")).toBeTruthy();
+  });
+
+  it("links memo pairs to CoLPI alternatives in a new tab", () => {
+    renderManager();
+
+    const link = screen.getByRole("link", {
+      name: "Find alternative memo words for AB on CoLPI (opens in a new tab)",
+    });
+    expect(link.getAttribute("href")).toBe(
+      "https://bestsiteever.net/colpi/?lp=AB",
+    );
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
   });
 
   it("selects and clears only shown pairs from the popup header checkbox", async () => {
@@ -259,36 +330,155 @@ describe("MemoManager", () => {
     await user.type(screen.getByRole("textbox", { name: "New pair memo word" }), "Albatross");
     await user.click(screen.getByRole("button", { name: "Add pair" }));
 
-    expect(addPairMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: "AA",
-        word: "Albatross",
-        status: "new",
-        correctCount: 0,
-        incorrectCount: 0,
-      }),
-    );
+    expect(addPairMock).toHaveBeenCalledWith({
+      id: "AA",
+      word: "Albatross",
+      notes: "",
+      progress: {
+        "pair-to-word": progress(),
+        "word-to-pair": progress(),
+      },
+    });
     expect(toastSuccessMock).toHaveBeenCalledWith("Added letter pair AA");
   });
 
-  it("resets review scheduling when a memo word is changed", async () => {
+  it("shows progress for the selected direction", async () => {
+    const user = userEvent.setup();
+    renderManager();
+
+    expect(screen.getByText("4 ✓ / 1 ✕")).toBeTruthy();
+    expect(screen.getByText("reviewing")).toBeTruthy();
+
+    await user.click(screen.getByRole("tab", { name: "Word → Pair" }));
+
+    await waitFor(() => expect(screen.getByText("3 ✓ / 2 ✕")).toBeTruthy());
+    expect(screen.getByText("learning")).toBeTruthy();
+    expect(
+      screen.getByRole("button", {
+        name: "Reset pair AB Word → Pair learning status and stats",
+      }),
+    ).toBeTruthy();
+  });
+
+  it("resets review scheduling for both directions when a memo word is changed", () => {
     renderManager();
 
     const wordInput = screen.getByDisplayValue("Apple");
     fireEvent.change(wordInput, { target: { value: "Apricot" } });
 
-    expect(updatePairMock).toHaveBeenLastCalledWith(
-      "AB",
-      expect.objectContaining({
-        word: "Apricot",
-        status: "new",
-        lastReviewed: undefined,
-        nextReviewAt: undefined,
-        interval: 0,
-        easeFactor: 2.5,
-        repetitions: 0,
+    expect(updatePairMock).toHaveBeenLastCalledWith("AB", {
+      word: "Apricot",
+      progress: {
+        "pair-to-word": {
+          status: "new",
+          interval: 0,
+          easeFactor: 2.5,
+          repetitions: 0,
+          correctCount: 4,
+          incorrectCount: 1,
+        },
+        "word-to-pair": {
+          status: "new",
+          interval: 0,
+          easeFactor: 2.5,
+          repetitions: 0,
+          correctCount: 3,
+          incorrectCount: 2,
+        },
+      },
+    });
+  });
+
+  it("resets the selected direction's learning status and stats after confirmation", async () => {
+    const user = userEvent.setup();
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    renderManager();
+
+    await user.click(
+      screen.getByRole("button", {
+        name: "Reset pair AB Pair → Word learning status and stats",
       }),
     );
+
+    expect(confirmSpy).toHaveBeenCalledWith(
+      "Reset Pair → Word learning status and stats for letter pair AB? This cannot be undone.",
+    );
+    expect(updatePairMock).toHaveBeenCalledWith("AB", {
+      progress: {
+        "pair-to-word": {
+          status: "new",
+          interval: 0,
+          easeFactor: 2.5,
+          repetitions: 0,
+          correctCount: 0,
+          incorrectCount: 0,
+        },
+        "word-to-pair": abProgress["word-to-pair"],
+      },
+    });
+    expect(toastSuccessMock).toHaveBeenCalledWith(
+      "Reset Pair → Word learning status and stats for letter pair AB",
+    );
+    confirmSpy.mockRestore();
+  });
+
+  it("does not reset a pair when confirmation is cancelled", async () => {
+    const user = userEvent.setup();
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+    renderManager();
+
+    await user.click(
+      screen.getByRole("button", {
+        name: "Reset pair AB Pair → Word learning status and stats",
+      }),
+    );
+
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(updatePairMock).not.toHaveBeenCalled();
+    expect(toastSuccessMock).not.toHaveBeenCalled();
+    confirmSpy.mockRestore();
+  });
+
+  it("resets the Word → Pair direction without touching Pair → Word progress", async () => {
+    const user = userEvent.setup();
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    renderManager();
+
+    await user.click(screen.getByRole("tab", { name: "Word → Pair" }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", {
+          name: "Reset pair AB Word → Pair learning status and stats",
+        }),
+      ).toBeTruthy(),
+    );
+
+    await user.click(
+      screen.getByRole("button", {
+        name: "Reset pair AB Word → Pair learning status and stats",
+      }),
+    );
+
+    expect(confirmSpy).toHaveBeenCalledWith(
+      "Reset Word → Pair learning status and stats for letter pair AB? This cannot be undone.",
+    );
+    expect(updatePairMock).toHaveBeenCalledWith("AB", {
+      progress: {
+        "pair-to-word": abProgress["pair-to-word"],
+        "word-to-pair": {
+          status: "new",
+          interval: 0,
+          easeFactor: 2.5,
+          repetitions: 0,
+          correctCount: 0,
+          incorrectCount: 0,
+        },
+      },
+    });
+    expect(toastSuccessMock).toHaveBeenCalledWith(
+      "Reset Word → Pair learning status and stats for letter pair AB",
+    );
+    confirmSpy.mockRestore();
   });
 
   it("notifies when creating a letter pair that already exists", async () => {

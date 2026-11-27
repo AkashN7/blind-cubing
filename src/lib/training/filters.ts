@@ -1,5 +1,11 @@
-import type { Algorithm, MemoPair } from "@/db/database";
+import type { Algorithm, MemoPair, MemoTrainingMode } from "@/db/database";
 import { getAlgorithmVerificationState } from "@/lib/algorithms/algorithm-verification-state";
+import {
+  includesAnyTerm,
+  matchesAnyCharacterAt,
+  splitFilterTerms,
+} from "@/lib/filters/term-matching";
+import { resolveMemoProgress } from "@/lib/memo/memo-progress";
 
 export interface MemoPairFilters {
   pair?: string;
@@ -23,21 +29,25 @@ export interface AlgorithmFilters {
   verification?: string;
 }
 
-export function filterMemoPairs(pairs: MemoPair[], filters: MemoPairFilters): MemoPair[] {
-  const pair = filters.pair?.trim().toUpperCase() ?? "";
-  const firstLetter = filters.firstLetter?.trim().toUpperCase() ?? "";
-  const secondLetter = filters.secondLetter?.trim().toUpperCase() ?? "";
-  const word = filters.word?.trim().toLowerCase() ?? "";
-  const notes = filters.notes?.trim().toLowerCase() ?? "";
+export function filterMemoPairs(
+  pairs: MemoPair[],
+  filters: MemoPairFilters,
+  mode: MemoTrainingMode = "pair-to-word",
+): MemoPair[] {
+  const pairTerms = splitFilterTerms(filters.pair);
+  const firstLetterTerms = splitFilterTerms(filters.firstLetter);
+  const secondLetterTerms = splitFilterTerms(filters.secondLetter);
+  const wordTerms = splitFilterTerms(filters.word);
+  const notesTerms = splitFilterTerms(filters.notes);
   const status = filters.status?.trim().toLowerCase() ?? "";
 
   return pairs.filter((item) =>
-    (!pair || item.id.includes(pair))
-    && (!firstLetter || item.id[0] === firstLetter)
-    && (!secondLetter || item.id[1] === secondLetter)
-    && (!word || (item.word ?? "").toLowerCase().includes(word))
-    && (!notes || (item.notes ?? "").toLowerCase().includes(notes))
-    && (!status || (item.status ?? "").toLowerCase() === status),
+    includesAnyTerm(item.id, pairTerms)
+    && matchesAnyCharacterAt(item.id, 0, firstLetterTerms)
+    && matchesAnyCharacterAt(item.id, 1, secondLetterTerms)
+    && includesAnyTerm(item.word, wordTerms)
+    && includesAnyTerm(item.notes, notesTerms)
+    && (!status || resolveMemoProgress(item, mode).status.toLowerCase() === status),
   );
 }
 
@@ -46,12 +56,12 @@ export function filterAlgorithms(
   filters: AlgorithmFilters,
   subsetIds?: ReadonlySet<string>,
 ): Algorithm[] {
-  const target = filters.target?.trim().toLowerCase() ?? "";
-  const targetFirstLetter = filters.targetFirstLetter?.trim().toLowerCase() ?? "";
-  const targetSecondLetter = filters.targetSecondLetter?.trim().toLowerCase() ?? "";
-  const buffer = filters.buffer?.trim().toLowerCase() ?? "";
-  const algorithmText = filters.algorithm?.trim().toLowerCase() ?? "";
-  const notes = filters.notes?.trim().toLowerCase() ?? "";
+  const targetTerms = splitFilterTerms(filters.target);
+  const targetFirstLetterTerms = splitFilterTerms(filters.targetFirstLetter);
+  const targetSecondLetterTerms = splitFilterTerms(filters.targetSecondLetter);
+  const bufferTerms = splitFilterTerms(filters.buffer);
+  const algorithmTerms = splitFilterTerms(filters.algorithm);
+  const notesTerms = splitFilterTerms(filters.notes);
   const method = filters.method?.trim().toLowerCase() ?? "";
   const pieceType = filters.pieceType?.trim().toLowerCase() ?? "";
   const status = filters.status?.trim().toLowerCase() ?? "";
@@ -68,12 +78,12 @@ export function filterAlgorithms(
     const algoVerification = getAlgorithmVerificationState(algorithm);
 
     return (!subsetIds || subsetIds.has(algorithm.id))
-      && (!target || algoTarget.includes(target))
-      && (!targetFirstLetter || algoTarget[0] === targetFirstLetter)
-      && (!targetSecondLetter || algoTarget[1] === targetSecondLetter)
-      && (!buffer || algoBuffer.includes(buffer))
-      && (!algorithmText || algoAlgorithm.includes(algorithmText))
-      && (!notes || algoNotes.includes(notes))
+      && includesAnyTerm(algoTarget, targetTerms)
+      && matchesAnyCharacterAt(algoTarget, 0, targetFirstLetterTerms)
+      && matchesAnyCharacterAt(algoTarget, 1, targetSecondLetterTerms)
+      && includesAnyTerm(algoBuffer, bufferTerms)
+      && includesAnyTerm(algoAlgorithm, algorithmTerms)
+      && includesAnyTerm(algoNotes, notesTerms)
       && (!method || algoMethod === method)
       && (!pieceType || algoPieceType === pieceType)
       && (!status || algoStatus === status)

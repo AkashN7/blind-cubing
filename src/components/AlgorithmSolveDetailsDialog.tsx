@@ -33,6 +33,8 @@ export function AlgorithmSolveDetailsDialog({
 
   const handleDelete = async () => {
     if (solve?.id === undefined) return;
+    if (!window.confirm("Delete this attempt? This cannot be undone.")) return;
+
     setDeleting(true);
     try {
       await deleteAlgorithmSolve(solve.id);

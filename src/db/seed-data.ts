@@ -5,6 +5,11 @@ import {
   type Algorithm,
   type MemoPair,
 } from "@/db/database";
+import {
+  MEMO_TRAINING_MODES,
+  createDefaultMemoProgress,
+  resolveMemoProgress,
+} from "@/lib/memo/memo-progress";
 
 const SEED_VERSION = "4";
 const TRUSTED_CATALOG_MESSAGE = "Trusted default 3-Style catalog entry.";
@@ -29,11 +34,7 @@ export function buildDefaultMemoPairs(): MemoPair[] {
       return {
         id,
         word,
-        status: "new",
-        correctCount: 0,
-        incorrectCount: 0,
-        easeFactor: 2.5,
-        interval: 0,
+        progress: createDefaultMemoProgress(),
       };
     });
 }
@@ -227,13 +228,19 @@ export async function ensureSeedData(): Promise<void> {
             !pair.word.trim() &&
             !pair.notes &&
             !pair.image &&
-            (pair.correctCount ?? 0) === 0 &&
-            (pair.incorrectCount ?? 0) === 0 &&
-            pair.lastReviewed === undefined &&
-            pair.nextReviewAt === undefined &&
-            (pair.interval ?? 0) === 0 &&
-            (pair.easeFactor ?? 2.5) === 2.5 &&
-            pair.repetitions === undefined,
+            MEMO_TRAINING_MODES.every((mode) => {
+              const progress = resolveMemoProgress(pair, mode);
+              return (
+                progress.status === "new" &&
+                progress.correctCount === 0 &&
+                progress.incorrectCount === 0 &&
+                progress.lastReviewed === undefined &&
+                progress.nextReviewAt === undefined &&
+                progress.interval === 0 &&
+                progress.easeFactor === 2.5 &&
+                progress.repetitions === 0
+              );
+            }),
         )
         .map((pair) => pair.id);
       if (removableIds.length > 0) {

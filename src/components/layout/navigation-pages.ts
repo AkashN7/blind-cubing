@@ -49,6 +49,12 @@ export const NAVIGATION_PAGES: NavigationPage[] = [
     destination: "/algorithms/validator",
   },
   {
+    id: "cubie-trainer",
+    title: "Cubie trainer",
+    description: "Identify Speffz letters on a single edge or corner",
+    destination: "/cubie-trainer",
+  },
+  {
     id: "scramble",
     title: "Scramble trainer",
     description: "Practice and verify memo from scrambles",

@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { Algorithm, MemoPair, Solve } from "@/db/database";
+import type {
+  Algorithm,
+  MemoPair,
+  MemoTrainingProgress,
+  Solve,
+} from "@/db/database";
 import type { ActiveFilter } from "@/lib/filters/filter-definitions";
 import type { AlgorithmAttemptRow, AlgorithmPerformanceRow } from "./algorithm-analytics";
 import type { MemoPairRow } from "./memo-analytics";
@@ -19,15 +24,34 @@ function activeFilter(key: string, value: string): ActiveFilter {
   return { key, value };
 }
 
+function progress(
+  overrides: Partial<MemoTrainingProgress> = {},
+): MemoTrainingProgress {
+  return {
+    status: "new",
+    interval: 0,
+    easeFactor: 2.5,
+    repetitions: 0,
+    correctCount: 0,
+    incorrectCount: 0,
+    ...overrides,
+  };
+}
+
 function memoPair(overrides: Partial<MemoPair> = {}): MemoPair {
   return {
     id: "AB",
     word: "Apple",
-    status: "learning",
-    correctCount: 2,
-    incorrectCount: 1,
-    lastReviewed: now - DAY_MS,
-    nextReviewAt: now - 1,
+    progress: {
+      "pair-to-word": progress({
+        status: "learning",
+        correctCount: 2,
+        incorrectCount: 1,
+        lastReviewed: now - DAY_MS,
+        nextReviewAt: now - 1,
+      }),
+      "word-to-pair": progress(),
+    },
     ...overrides,
   };
 }
@@ -123,11 +147,10 @@ const memoRows = [
     pair: memoPair({
       id: "CD",
       word: "Candy",
-      status: "new",
-      correctCount: 0,
-      incorrectCount: 0,
-      nextReviewAt: undefined,
-      lastReviewed: undefined,
+      progress: {
+        "pair-to-word": progress(),
+        "word-to-pair": progress(),
+      },
     }),
     kind: "corner",
     status: "new",
@@ -139,8 +162,16 @@ const memoRows = [
     pair: memoPair({
       id: "EF",
       word: "Elephant",
-      status: "mastered",
-      nextReviewAt: now + DAY_MS,
+      progress: {
+        "pair-to-word": progress({
+          status: "mastered",
+          correctCount: 2,
+          incorrectCount: 1,
+          lastReviewed: now - DAY_MS,
+          nextReviewAt: now + DAY_MS,
+        }),
+        "word-to-pair": progress(),
+      },
     }),
     kind: "both",
     status: "mastered",
@@ -281,6 +312,58 @@ describe("stats filters", () => {
         (row) => row.pair.id,
       ),
     ).toEqual(["CD"]);
+  });
+
+  it("matches any comma-separated stats text filter value", () => {
+    expect(
+      filterMemoPairRows(memoRows, [activeFilter("stats_pair", "a, c")]).map(
+        (row) => row.pair.id,
+      ),
+    ).toEqual(["AB", "CD"]);
+    expect(
+      filterMemoPairRows(memoRows, [activeFilter("stats_word", "app, can")]).map(
+        (row) => row.pair.id,
+      ),
+    ).toEqual(["AB", "CD"]);
+
+    expect(
+      filterAlgorithmPerformanceRows(performanceRows, [
+        activeFilter("stats_target", "ab, cd"),
+      ]).map((row) => row.algorithm.id),
+    ).toEqual(["alg-1", "alg-2"]);
+    expect(
+      filterAlgorithmPerformanceRows(performanceRows, [
+        activeFilter("stats_algorithm", "r u, f r"),
+      ]).map((row) => row.algorithm.id),
+    ).toEqual(["alg-1", "alg-2"]);
+
+    expect(
+      filterAlgorithmAttemptRows(attemptRows, [
+        activeFilter("stats_target", "ab, cd"),
+      ]).map((row) => row.id),
+    ).toEqual([1, 2]);
+    expect(
+      filterAlgorithmAttemptRows(attemptRows, [
+        activeFilter("stats_algorithm", "r u, m2"),
+      ]).map((row) => row.id),
+    ).toEqual([1, 2]);
+
+    expect(
+      filterTimerSessionRows(sessionSummaries, [
+        activeFilter("stats_session", "algo, prac"),
+      ]).map((row) => row.id),
+    ).toEqual(["session-1", "session-2"]);
+    expect(
+      filterTimerSolveRows(solveRows, [
+        activeFilter("stats_session", "algo, prac"),
+      ]).map((row) => row.id),
+    ).toEqual([1, 2]);
+  });
+
+  it("ignores empty comma-separated stats filter terms", () => {
+    expect(
+      filterMemoPairRows(memoRows, [activeFilter("stats_pair", " , ")]),
+    ).toHaveLength(3);
   });
 
   it("filters algorithm performance rows by columns and hint usage", () => {

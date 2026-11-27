@@ -9,20 +9,25 @@ export type AlgorithmVerificationStatus = "unverified" | "valid" | "invalid";
 export type Penalty = "none" | "+2" | "DNF";
 export type TimerMode = "single" | "multi";
 export type MemoReviewSource = "typed" | "reveal";
+export type MemoTrainingMode = "pair-to-word" | "word-to-pair";
+
+export interface MemoTrainingProgress {
+  status: ReviewStatus;
+  lastReviewed?: number;
+  nextReviewAt?: number;
+  interval: number;
+  easeFactor: number;
+  repetitions: number;
+  correctCount: number;
+  incorrectCount: number;
+}
 
 export interface MemoPair {
   id: string;
   word: string;
-  status: ReviewStatus;
   image?: string;
   notes?: string;
-  lastReviewed?: number;
-  nextReviewAt?: number;
-  interval?: number;
-  easeFactor?: number;
-  repetitions?: number;
-  correctCount: number;
-  incorrectCount: number;
+  progress: Record<MemoTrainingMode, MemoTrainingProgress>;
 }
 
 export interface Algorithm {
@@ -68,6 +73,7 @@ export interface Solve {
 export interface MemoReviewEvent {
   id?: number;
   pairId: string;
+  mode: MemoTrainingMode;
   timestamp: number;
   correct: boolean;
   source: MemoReviewSource;
@@ -93,6 +99,29 @@ export interface TrainingSubset {
 export interface MetaEntry {
   key: string;
   value: string | number | boolean;
+}
+
+interface LegacyMemoPairRecord {
+  status?: ReviewStatus;
+  lastReviewed?: number;
+  nextReviewAt?: number;
+  interval?: number;
+  easeFactor?: number;
+  repetitions?: number;
+  correctCount?: number;
+  incorrectCount?: number;
+  progress?: Partial<Record<MemoTrainingMode, MemoTrainingProgress>>;
+}
+
+function emptyMemoProgress(): MemoTrainingProgress {
+  return {
+    status: "new",
+    interval: 0,
+    easeFactor: 2.5,
+    repetitions: 0,
+    correctCount: 0,
+    incorrectCount: 0,
+  };
 }
 
 export function normalizeLegacyTimerSolve(solve: Solve): Solve {
@@ -139,7 +168,7 @@ export class BlindCubingDB extends Dexie {
         transaction
           .table("memoPairs")
           .toCollection()
-          .modify((pair: MemoPair) => {
+          .modify((pair: LegacyMemoPairRecord) => {
             pair.status =
               pair.interval && pair.interval > 0
                 ? (pair.repetitions ?? 0) >= 3
@@ -188,6 +217,60 @@ export class BlindCubingDB extends Dexie {
       memoReviews: "++id, pairId, timestamp",
       meta: "key",
     });
+    this.version(9)
+      .stores({
+        memoPairs: "id, lastReviewed, nextReviewAt",
+        algorithms: "id, method, pieceType, buffer, target, status, lastReviewed, nextReviewAt",
+        solves: "++id, sessionId, trainerType, timestamp, correct, algorithmId",
+        sessions: "id, trainerType, lastUsedAt",
+        subsets: "id, type, createdAt",
+        memoReviews: "++id, pairId, timestamp, mode",
+        meta: "key",
+      })
+      .upgrade(async (transaction) => {
+        await transaction
+          .table("memoPairs")
+          .toCollection()
+          .modify((pair: LegacyMemoPairRecord) => {
+            const legacyProgress: MemoTrainingProgress = {
+              status: pair.status ?? "new",
+              lastReviewed: pair.lastReviewed,
+              nextReviewAt: pair.nextReviewAt,
+              interval: pair.interval ?? 0,
+              easeFactor: pair.easeFactor ?? 2.5,
+              repetitions: pair.repetitions ?? 0,
+              correctCount: pair.correctCount ?? 0,
+              incorrectCount: pair.incorrectCount ?? 0,
+            };
+            const existing = pair.progress;
+            pair.progress = {
+              "pair-to-word":
+                existing?.["pair-to-word"] ?? legacyProgress,
+              "word-to-pair":
+                existing?.["word-to-pair"] ?? emptyMemoProgress(),
+            };
+            delete pair.status;
+            delete pair.lastReviewed;
+            delete pair.nextReviewAt;
+            delete pair.interval;
+            delete pair.easeFactor;
+            delete pair.repetitions;
+            delete pair.correctCount;
+            delete pair.incorrectCount;
+          });
+
+        await transaction
+          .table("memoReviews")
+          .toCollection()
+          .modify((review: { mode?: unknown }) => {
+            if (
+              review.mode !== "pair-to-word" &&
+              review.mode !== "word-to-pair"
+            ) {
+              review.mode = "pair-to-word";
+            }
+          });
+      });
   }
 }
 

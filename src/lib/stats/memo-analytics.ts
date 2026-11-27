@@ -2,9 +2,17 @@ import type {
   MemoPair,
   MemoReviewEvent,
   MemoReviewSource,
+  MemoTrainingMode,
+  MemoTrainingProgress,
 } from "@/db/database";
 import type { ReviewStatus } from "@/lib/algorithms/spaced-repetition";
 import type { SpeffzLetter } from "@/lib/cube/speffz";
+import {
+  MEMO_TRAINING_MODES,
+  memoPairSupportsMode,
+  memoReviewMode,
+  resolveMemoProgress,
+} from "@/lib/memo/memo-progress";
 import {
   getPossiblePairLetters,
   isPairPossible,
@@ -109,6 +117,11 @@ export interface MemoCoverage {
   reviewedPairs: number;
 }
 
+interface MemoProgressEntry {
+  pair: MemoPair;
+  progress: MemoTrainingProgress;
+}
+
 const STATUS_LABELS: Record<ReviewStatus, string> = {
   new: "New",
   learning: "Learning",
@@ -117,6 +130,33 @@ const STATUS_LABELS: Record<ReviewStatus, string> = {
 };
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+
+function progressEntries(
+  pairs: readonly MemoPair[],
+  mode?: MemoTrainingMode,
+): MemoProgressEntry[] {
+  const modes = mode ? [mode] : MEMO_TRAINING_MODES;
+  const entries: MemoProgressEntry[] = [];
+  for (const pair of pairs) {
+    for (const candidate of modes) {
+      if (!memoPairSupportsMode(pair, candidate)) continue;
+      entries.push({
+        pair,
+        progress: resolveMemoProgress(pair, candidate),
+      });
+    }
+  }
+  return entries;
+}
+
+function modeEvents(
+  events: readonly MemoReviewEvent[],
+  mode?: MemoTrainingMode,
+): readonly MemoReviewEvent[] {
+  return mode
+    ? events.filter((event) => memoReviewMode(event) === mode)
+    : events;
+}
 
 function pairAttempts(
   events: readonly MemoReviewEvent[],
@@ -134,46 +174,50 @@ function pairAttempts(
 export function summarizeMemoSnapshot(
   pairs: readonly MemoPair[],
   now = Date.now(),
+  mode?: MemoTrainingMode,
 ): MemoSnapshot {
-  const statusCounts = pairs.reduce(
-    (counts, pair) => {
-      counts[pair.status] += 1;
+  const entries = progressEntries(pairs, mode);
+  const statusCounts = entries.reduce(
+    (counts, entry) => {
+      counts[entry.progress.status] += 1;
       return counts;
     },
     { new: 0, learning: 0, reviewing: 0, mastered: 0 },
   );
-  const reviewed = pairs.filter(
-    (pair) => (pair.correctCount ?? 0) + (pair.incorrectCount ?? 0) > 0,
+  const reviewed = entries.filter(
+    (entry) =>
+      entry.progress.correctCount + entry.progress.incorrectCount > 0,
   ).length;
-  const dueNow = pairs.filter(
-    (pair) =>
-      pair.nextReviewAt !== undefined &&
-      Number.isFinite(pair.nextReviewAt) &&
-      pair.nextReviewAt <= now,
+  const dueNow = entries.filter(
+    (entry) =>
+      entry.progress.nextReviewAt !== undefined &&
+      Number.isFinite(entry.progress.nextReviewAt) &&
+      entry.progress.nextReviewAt <= now,
   ).length;
-  const dueSoon = pairs.filter(
-    (pair) =>
-      pair.nextReviewAt !== undefined &&
-      Number.isFinite(pair.nextReviewAt) &&
-      pair.nextReviewAt <= now + WEEK_MS,
+  const dueSoon = entries.filter(
+    (entry) =>
+      entry.progress.nextReviewAt !== undefined &&
+      Number.isFinite(entry.progress.nextReviewAt) &&
+      entry.progress.nextReviewAt <= now + WEEK_MS,
   ).length;
-  const lifetimeCorrect = pairs.reduce(
-    (sum, pair) => sum + (pair.correctCount ?? 0),
+  const lifetimeCorrect = entries.reduce(
+    (sum, entry) => sum + entry.progress.correctCount,
     0,
   );
-  const lifetimeIncorrect = pairs.reduce(
-    (sum, pair) => sum + (pair.incorrectCount ?? 0),
+  const lifetimeIncorrect = entries.reduce(
+    (sum, entry) => sum + entry.progress.incorrectCount,
     0,
   );
   const lifetimeAttempts = lifetimeCorrect + lifetimeIncorrect;
 
   return {
-    total: pairs.length,
+    total: entries.length,
     reviewed,
     newCount: statusCounts.new,
     dueNow,
     dueSoon,
-    masteredRate: pairs.length > 0 ? statusCounts.mastered / pairs.length : null,
+    masteredRate:
+      entries.length > 0 ? statusCounts.mastered / entries.length : null,
     lifetimeCorrect,
     lifetimeIncorrect,
     lifetimeAccuracy:
@@ -183,10 +227,13 @@ export function summarizeMemoSnapshot(
 
 export function buildMemoStatusBreakdown(
   pairs: readonly MemoPair[],
+  mode?: MemoTrainingMode,
 ): MemoStatusCount[] {
-  const counts = pairs.reduce<Record<ReviewStatus, number>>(
-    (result, pair) => {
-      result[pair.status] += 1;
+  const counts = progressEntries(pairs, mode).reduce<
+    Record<ReviewStatus, number>
+  >(
+    (result, entry) => {
+      result[entry.progress.status] += 1;
       return result;
     },
     { new: 0, learning: 0, reviewing: 0, mastered: 0 },
@@ -216,11 +263,13 @@ export function summarizeMemoReviews(
   events: readonly MemoReviewEvent[],
   range: StatsRange,
   now = Date.now(),
+  mode?: MemoTrainingMode,
 ): MemoReviewSummary {
-  const current = summarizeReviewPeriod(filterByRange(events, range, now));
+  const filtered = modeEvents(events, mode);
+  const current = summarizeReviewPeriod(filterByRange(filtered, range, now));
   const window = previousTimeWindow(range, now);
   const previous = window
-    ? summarizeReviewPeriod(filterByWindow(events, window))
+    ? summarizeReviewPeriod(filterByWindow(filtered, window))
     : null;
   return { current, previous };
 }
@@ -229,8 +278,9 @@ export function buildMemoActivity(
   events: readonly MemoReviewEvent[],
   range: StatsRange,
   now = Date.now(),
+  mode?: MemoTrainingMode,
 ): MemoActivity {
-  const filtered = filterByRange(events, range, now);
+  const filtered = filterByRange(modeEvents(events, mode), range, now);
   const { unit, buckets } = buildTimeBuckets(
     range,
     filtered.map((event) => event.timestamp),
@@ -292,13 +342,15 @@ export function buildMemoDueForecast(
   pairs: readonly MemoPair[],
   now = Date.now(),
   days = 14,
+  mode?: MemoTrainingMode,
 ): MemoDueForecast {
-  const scheduled = pairs.filter(
-    (pair) =>
-      pair.nextReviewAt !== undefined && Number.isFinite(pair.nextReviewAt),
+  const scheduled = progressEntries(pairs, mode).filter(
+    (entry) =>
+      entry.progress.nextReviewAt !== undefined &&
+      Number.isFinite(entry.progress.nextReviewAt),
   );
   const overdue = scheduled.filter(
-    (pair) => (pair.nextReviewAt ?? 0) <= now,
+    (entry) => (entry.progress.nextReviewAt ?? 0) <= now,
   ).length;
   const dayBuckets: MemoDueDay[] = [];
   const today = startOfLocalDay(now);
@@ -317,8 +369,9 @@ export function buildMemoDueForecast(
       start,
       end,
       count: scheduled.filter(
-        (pair) =>
-          (pair.nextReviewAt ?? 0) >= start && (pair.nextReviewAt ?? 0) <= end,
+        (entry) =>
+          (entry.progress.nextReviewAt ?? 0) >= start &&
+          (entry.progress.nextReviewAt ?? 0) <= end,
       ).length,
     });
   }
@@ -346,19 +399,21 @@ export function buildMemoPairRows(
   cornerBuffer: SpeffzLetter,
   edgeBuffer: SpeffzLetter,
   now = Date.now(),
+  mode: MemoTrainingMode = "pair-to-word",
 ): MemoPairRow[] {
   const eventsByPair = new Map<string, MemoReviewEvent[]>();
-  for (const event of filterByRange(events, range, now)) {
+  for (const event of filterByRange(modeEvents(events, mode), range, now)) {
     const group = eventsByPair.get(event.pairId) ?? [];
     group.push(event);
     eventsByPair.set(event.pairId, group);
   }
 
-  return pairs
-    .map((pair) => {
+  return progressEntries(pairs, mode)
+    .map(({ pair, progress }) => {
       const pairEvents = eventsByPair.get(pair.id) ?? [];
       const attempts = pairAttempts(pairEvents);
-      const lifetimeAttempts = pair.correctCount + pair.incorrectCount;
+      const lifetimeAttempts =
+        progress.correctCount + progress.incorrectCount;
       return {
         pair,
         kind: classifyPair(pair.id, cornerBuffer, edgeBuffer),
@@ -368,17 +423,17 @@ export function buildMemoPairRows(
         accuracy: attempts.accuracy,
         lifetimeAccuracy:
           lifetimeAttempts > 0
-            ? pair.correctCount / lifetimeAttempts
+            ? progress.correctCount / lifetimeAttempts
             : null,
-        incorrectCount: pair.incorrectCount,
-        correctCount: pair.correctCount,
-        status: pair.status,
+        incorrectCount: progress.incorrectCount,
+        correctCount: progress.correctCount,
+        status: progress.status,
         due:
-          pair.nextReviewAt !== undefined &&
-          Number.isFinite(pair.nextReviewAt) &&
-          pair.nextReviewAt <= now,
-        nextReviewAt: pair.nextReviewAt,
-        lastReviewed: pair.lastReviewed,
+          progress.nextReviewAt !== undefined &&
+          Number.isFinite(progress.nextReviewAt) &&
+          progress.nextReviewAt <= now,
+        nextReviewAt: progress.nextReviewAt,
+        lastReviewed: progress.lastReviewed,
       } satisfies MemoPairRow;
     })
     .sort(
@@ -391,16 +446,33 @@ export function buildMemoPairRows(
 export function buildMemoMostMissed(
   pairs: readonly MemoPair[],
   limit = 10,
+  mode?: MemoTrainingMode,
 ): MemoMostMissedRow[] {
-  return pairs
-    .filter((pair) => pair.incorrectCount > 0)
-    .map((pair) => {
-      const attempts = pair.correctCount + pair.incorrectCount;
+  const totals = new Map<
+    string,
+    { pair: MemoPair; correctCount: number; incorrectCount: number }
+  >();
+
+  for (const { pair, progress } of progressEntries(pairs, mode)) {
+    const current = totals.get(pair.id) ?? {
+      pair,
+      correctCount: 0,
+      incorrectCount: 0,
+    };
+    current.correctCount += progress.correctCount;
+    current.incorrectCount += progress.incorrectCount;
+    totals.set(pair.id, current);
+  }
+
+  return Array.from(totals.values())
+    .filter((row) => row.incorrectCount > 0)
+    .map((row) => {
+      const attempts = row.correctCount + row.incorrectCount;
       return {
-        pair,
-        correctCount: pair.correctCount,
-        incorrectCount: pair.incorrectCount,
-        accuracy: attempts > 0 ? pair.correctCount / attempts : null,
+        pair: row.pair,
+        correctCount: row.correctCount,
+        incorrectCount: row.incorrectCount,
+        accuracy: attempts > 0 ? row.correctCount / attempts : null,
       };
     })
     .sort(
@@ -420,22 +492,25 @@ export function buildMemoCoverage(
   pairs: readonly MemoPair[],
   cornerBuffer: SpeffzLetter,
   edgeBuffer: SpeffzLetter,
+  mode?: MemoTrainingMode,
 ): MemoCoverage {
-  const reviewed = pairs.filter(
-    (pair) => pair.correctCount + pair.incorrectCount > 0,
+  const reviewed = progressEntries(pairs, mode).filter(
+    (entry) =>
+      entry.progress.correctCount + entry.progress.incorrectCount > 0,
   );
   const edgeLetters = getPossiblePairLetters("edge", edgeBuffer).length;
   const cornerLetters = getPossiblePairLetters("corner", cornerBuffer).length;
   const edgeTrained = new Set(
     reviewed
-      .filter((pair) => isPairPossible(pair.id, "edge", edgeBuffer))
-      .map((pair) => pair.id),
+      .filter((entry) => isPairPossible(entry.pair.id, "edge", edgeBuffer))
+      .map((entry) => entry.pair.id),
   );
   const cornerTrained = new Set(
     reviewed
-      .filter((pair) => isPairPossible(pair.id, "corner", cornerBuffer))
-      .map((pair) => pair.id),
+      .filter((entry) => isPairPossible(entry.pair.id, "corner", cornerBuffer))
+      .map((entry) => entry.pair.id),
   );
+  const reviewedPairs = new Set(reviewed.map((entry) => entry.pair.id));
   const edgeTotal = possiblePairCount(edgeLetters);
   const cornerTotal = possiblePairCount(cornerLetters);
 
@@ -450,7 +525,7 @@ export function buildMemoCoverage(
       total: cornerTotal,
       rate: cornerTotal > 0 ? cornerTrained.size / cornerTotal : null,
     },
-    reviewedPairs: reviewed.length,
+    reviewedPairs: reviewedPairs.size,
   };
 }
 

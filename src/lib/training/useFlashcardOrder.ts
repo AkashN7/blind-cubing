@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { formatReviewDue } from "@/lib/algorithms/spaced-repetition";
 
 interface TrainerItem {
   id: string;
@@ -26,12 +27,20 @@ interface UseFlashcardOrderReturn<T extends TrainerItem> {
   reset: () => void;
 }
 
+function pickRandom<T>(items: readonly T[]): T | null {
+  if (items.length === 0) return null;
+  return items[Math.floor(Math.random() * items.length)];
+}
+
 /**
  * Hook for per-pair flashcard generation with history stack.
  *
  * Random mode: each next picks a random item from the subset (with replacement).
  * Sequential mode: each next advances to the following item in the original order.
  * SRS mode: each next computes the next due/new/upcoming item based on current time.
+ *   - Overdue cards are shown oldest-first by timestamp
+ *   - New cards are chosen randomly
+ *   - Upcoming cards are chosen randomly within the soonest displayed due-date group
  *   - Next button is disabled at end of history until submit
  *   - Previous navigates back through exact history
  *   - After submitting, next advances to next scheduled item
@@ -65,46 +74,76 @@ export function useFlashcardOrder<T extends TrainerItem>({
         return availableItems[index];
       }
 
-      // SRS mode: due → new → upcoming (by nextReviewAt)
+      // SRS mode: due → new → upcoming.
       const now = Date.now();
+      const isNotCurrent = (item: T) => !currentItemId || item.id !== currentItemId;
 
-      // Due cards: nextReviewAt <= now (most overdue first)
-      let dueItems = availableItems.filter(
-        (item) => item.nextReviewAt !== undefined && item.nextReviewAt <= now,
+      // Due cards: most overdue first. Ties keep their original order so
+      // working through the due queue stays deterministic.
+      const dueItems = availableItems
+        .filter(
+          (item) =>
+            item.nextReviewAt !== undefined &&
+            item.nextReviewAt <= now &&
+            isNotCurrent(item),
+        )
+        .sort((a, b) => (a.nextReviewAt ?? 0) - (b.nextReviewAt ?? 0));
+      if (dueItems.length > 0) return dueItems[0];
+
+      // New cards: all are treated as due now, so pick one at random.
+      const newItem = pickRandom(
+        availableItems.filter(
+          (item) => item.nextReviewAt === undefined && isNotCurrent(item),
+        ),
       );
-      if (dueItems.length > 0) {
-        dueItems.sort((a, b) => (a.nextReviewAt ?? 0) - (b.nextReviewAt ?? 0));
-        if (currentItemId) {
-          dueItems = dueItems.filter((item) => item.id !== currentItemId);
-        }
-        if (dueItems.length > 0) return dueItems[0];
-      }
+      if (newItem) return newItem;
 
-      // New cards: nextReviewAt === undefined (treated as due now)
-      let newItems = availableItems.filter((item) => item.nextReviewAt === undefined);
-      if (newItems.length > 0) {
-        if (currentItemId) {
-          newItems = newItems.filter((item) => item.id !== currentItemId);
-        }
-        if (newItems.length > 0) return newItems[0];
-      }
-
-      // Upcoming cards: nextReviewAt > now (soonest first)
-      let upcomingItems = [...availableItems].sort(
-        (a, b) => (a.nextReviewAt ?? 0) - (b.nextReviewAt ?? 0),
+      // Upcoming cards: pick randomly within the soonest due-date group. The
+      // group is the same text the trainer displays (minutes, hours, or a
+      // calendar date), so cards shown with the same due label are shuffled.
+      const upcomingItems = availableItems.filter(
+        (item) =>
+          item.nextReviewAt !== undefined &&
+          item.nextReviewAt > now &&
+          isNotCurrent(item),
       );
-      if (currentItemId) {
-        upcomingItems = upcomingItems.filter((item) => item.id !== currentItemId);
-      }
-      return upcomingItems[0] ?? null;
+      if (upcomingItems.length === 0) return null;
+
+      const earliestUpcomingAt = upcomingItems.reduce(
+        (earliest, item) => Math.min(earliest, item.nextReviewAt ?? Infinity),
+        Infinity,
+      );
+      const earliestGroup = formatReviewDue(earliestUpcomingAt, now);
+      return pickRandom(
+        upcomingItems.filter(
+          (item) =>
+            item.nextReviewAt !== undefined &&
+            formatReviewDue(item.nextReviewAt, now) === earliestGroup,
+        ),
+      );
     },
     [],
   );
 
-  // Reset and initialize when resetKey changes (subset change) or items become available for the current resetKey
+  // Reset and initialize when resetKey changes (subset change), when items
+  // become available for the current resetKey, or when live data removes the
+  // current item from the list. Keeping the current position otherwise avoids
+  // restarting the session after ordinary database writes.
   useEffect(() => {
     const resetKeyChanged = resetKey !== prevResetKeyRef.current;
-    const shouldInitialize = resetKeyChanged || (items.length > 0 && !initializedForResetKeyRef.current);
+    const currentId =
+      currentIndex >= 0 && currentIndex < history.length
+        ? history[currentIndex]
+        : null;
+    const currentItemUnavailable =
+      initializedForResetKeyRef.current &&
+      items.length > 0 &&
+      currentId !== null &&
+      !items.some((item) => item.id === currentId);
+    const shouldInitialize =
+      resetKeyChanged ||
+      (items.length > 0 && !initializedForResetKeyRef.current) ||
+      currentItemUnavailable;
 
     if (resetKeyChanged) {
       prevResetKeyRef.current = resetKey;
@@ -123,7 +162,14 @@ export function useFlashcardOrder<T extends TrainerItem>({
         setCurrentIndex(0);
       }
     }
-  }, [resetKey, items, flashcardOrder, getNextItem]);
+  }, [
+    currentIndex,
+    flashcardOrder,
+    getNextItem,
+    history,
+    items,
+    resetKey,
+  ]);
 
   // Derive currentItem from live items array by ID to always reflect latest DB state
   const currentItem = currentIndex >= 0 && currentIndex < history.length

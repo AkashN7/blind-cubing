@@ -74,18 +74,48 @@ const memoPairs: MemoPair[] = [
   {
     id: "AB",
     word: "Apple",
-    status: "learning",
-    correctCount: 2,
-    incorrectCount: 1,
-    lastReviewed: now - 1000,
-    nextReviewAt: now - 1,
+    progress: {
+      "pair-to-word": {
+        status: "learning",
+        interval: 1,
+        easeFactor: 2.5,
+        repetitions: 1,
+        correctCount: 2,
+        incorrectCount: 1,
+        lastReviewed: now - 1000,
+        nextReviewAt: now - 1,
+      },
+      "word-to-pair": {
+        status: "new",
+        interval: 0,
+        easeFactor: 2.5,
+        repetitions: 0,
+        correctCount: 0,
+        incorrectCount: 0,
+      },
+    },
   },
   {
     id: "AC",
     word: "Acorn",
-    status: "new",
-    correctCount: 0,
-    incorrectCount: 0,
+    progress: {
+      "pair-to-word": {
+        status: "new",
+        interval: 0,
+        easeFactor: 2.5,
+        repetitions: 0,
+        correctCount: 0,
+        incorrectCount: 0,
+      },
+      "word-to-pair": {
+        status: "new",
+        interval: 0,
+        easeFactor: 2.5,
+        repetitions: 0,
+        correctCount: 0,
+        incorrectCount: 0,
+      },
+    },
   },
 ];
 
@@ -93,6 +123,7 @@ const memoReviews: MemoReviewEvent[] = [
   {
     id: 1,
     pairId: "AB",
+    mode: "pair-to-word",
     timestamp: now - 1000,
     correct: true,
     source: "typed",
@@ -190,6 +221,31 @@ describe("StatsPage", () => {
     ).toBeNull();
   });
 
+  it("switches memo analytics between training directions and keeps the overview combined", async () => {
+    const user = userEvent.setup();
+    render(<StatsPage />);
+
+    await user.click(screen.getByRole("tab", { name: "Memo" }));
+    expect(await screen.findByText("Pair performance")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Pair → Word review counts, accuracy, and scheduled review status.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("2 correct · 1 missed")).toBeTruthy();
+
+    await user.click(screen.getByRole("tab", { name: "Word → Pair" }));
+    expect(
+      await screen.findByText(
+        "Word → Pair review counts, accuracy, and scheduled review status.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("0 correct · 0 missed")).toBeTruthy();
+
+    await user.click(screen.getByRole("tab", { name: "Overview" }));
+    expect(await screen.findByText("1 of 4 pairs reviewed")).toBeTruthy();
+  });
+
   it("filters algorithm tables with the filter builder and omits the method mix panel", async () => {
     const user = userEvent.setup();
     render(<StatsPage />);
@@ -208,6 +264,26 @@ describe("StatsPage", () => {
 
     await user.type(screen.getByPlaceholderText("e.g. AB"), "ZZ");
     expect(screen.getByText("No algorithms match these filters.")).toBeTruthy();
+  });
+
+  it("matches any comma-separated stats target filter", async () => {
+    const user = userEvent.setup();
+    render(<StatsPage />);
+
+    await user.click(screen.getByRole("tab", { name: "Algorithms" }));
+    expect(await screen.findByText("Algorithm performance")).toBeTruthy();
+
+    await user.click(screen.getAllByRole("button", { name: "Add filter" })[0]);
+    const dialog = await screen.findByRole("dialog");
+    await user.type(
+      within(dialog).getByPlaceholderText("Search filters..."),
+      "target",
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Target" }));
+
+    await user.type(screen.getByPlaceholderText("e.g. AB"), "AB, ZZ");
+    expect(screen.queryByText("No algorithms match these filters.")).toBeNull();
+    expect(screen.getAllByText("AB").length).toBeGreaterThan(0);
   });
 
   it("shows empty training states across sections", async () => {

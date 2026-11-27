@@ -11,7 +11,10 @@ import {
 } from "@/components/ui/dialog";
 import type { Algorithm } from "@/db/database";
 import { useAlgorithmSolves } from "@/db/hooks";
-import { deleteAlgorithmSolve } from "@/lib/algorithms/algorithm-training";
+import {
+  deleteAlgorithmSolve,
+  deleteAllAlgorithmSolves,
+} from "@/lib/algorithms/algorithm-training";
 import { METHOD_LABELS } from "@/lib/algorithms/method-labels";
 import { formatDuration } from "@/lib/timer/solve-stats";
 
@@ -28,6 +31,7 @@ export function AlgorithmHistoryDialog({
 }: AlgorithmHistoryDialogProps) {
   const solves = useAlgorithmSolves(open && algorithm ? algorithm.id : null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
+  const [deletingAll, setDeletingAll] = useState(false);
 
   const attempts = solves ?? [];
 
@@ -42,6 +46,27 @@ export function AlgorithmHistoryDialog({
       toast.error("Could not delete the attempt.");
     } finally {
       setDeletingId(null);
+    }
+  };
+
+  const handleDeleteAll = async () => {
+    if (!algorithm || attempts.length === 0) return;
+    if (
+      !window.confirm(
+        `Delete all ${attempts.length} attempts for ${algorithm.target}? This will reset its learning status and cannot be undone.`,
+      )
+    ) {
+      return;
+    }
+
+    setDeletingAll(true);
+    try {
+      await deleteAllAlgorithmSolves(algorithm.id);
+      toast.success("All attempts deleted and learning status reset");
+    } catch {
+      toast.error("Could not delete all attempts.");
+    } finally {
+      setDeletingAll(false);
     }
   };
 
@@ -60,6 +85,19 @@ export function AlgorithmHistoryDialog({
             algorithm.
           </DialogDescription>
         </DialogHeader>
+
+        <div className="flex justify-start">
+          <Button
+            type="button"
+            variant="destructive"
+            size="sm"
+            disabled={attempts.length === 0 || deletingAll}
+            onClick={() => void handleDeleteAll()}
+          >
+            <Trash2 className="size-4" />
+            Delete all
+          </Button>
+        </div>
 
         <div className="max-h-[60vh] space-y-2 overflow-auto">
           {attempts.length === 0 && (

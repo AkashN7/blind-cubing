@@ -1,5 +1,9 @@
 import { db } from "@/db/database";
-import { calculateSm2Review, type ReviewSummary } from "@/lib/algorithms/spaced-repetition";
+import {
+  calculateSm2Review,
+  resetReviewState,
+  type ReviewSummary,
+} from "@/lib/algorithms/spaced-repetition";
 
 export interface AlgorithmAttemptOutcome {
   quality: number;
@@ -179,5 +183,23 @@ export async function deleteAlgorithmSolve(solveId: number): Promise<void> {
     } else {
       delete algorithm.lastTimeMs;
     }
+  });
+}
+
+export async function deleteAllAlgorithmSolves(
+  algorithmId: string,
+): Promise<void> {
+  await db.transaction("rw", db.solves, db.algorithms, async () => {
+    await db.solves.where("algorithmId").equals(algorithmId).delete();
+    await db.algorithms
+      .where("id")
+      .equals(algorithmId)
+      .modify((algorithm) => {
+        Object.assign(algorithm, resetReviewState());
+        delete algorithm.lastReviewed;
+        delete algorithm.nextReviewAt;
+        delete algorithm.bestTimeMs;
+        delete algorithm.lastTimeMs;
+      });
   });
 }

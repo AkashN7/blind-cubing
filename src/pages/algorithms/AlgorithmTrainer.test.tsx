@@ -8,6 +8,7 @@ import { useTrainerStore } from "@/stores/trainer-store";
 const {
   algorithmsState,
   subsetsState,
+  subsetsLoadedState,
   sessionSolvesState,
   settingsState,
   createSessionMock,
@@ -16,8 +17,9 @@ const {
   recordHintedMock,
   deleteSolveMock,
 } = vi.hoisted(() => ({
-  algorithmsState: { current: [] as Array<Record<string, unknown>> },
+  algorithmsState: { current: [] as Array<Record<string, unknown>> | undefined },
   subsetsState: { current: [] as Array<Record<string, unknown>> },
+  subsetsLoadedState: { current: true },
   sessionSolvesState: { current: [] as Array<Record<string, unknown>> },
   settingsState: {
     primaryMethod: "op",
@@ -39,21 +41,25 @@ vi.mock("@/db/hooks", () => ({
         id: "default:algorithm:corners",
         name: "Old Pochmann · corners (buffer A)",
         type: "algorithm",
-        items: algorithmsState.current.slice(0, 1).map((algorithm) => algorithm.id),
+        items: (algorithmsState.current ?? [])
+          .slice(0, 1)
+          .map((algorithm) => algorithm.id),
         createdAt: 0,
         builtIn: true,
       },
     ];
-    const customSubsets = subsetsState.current.map((subset) => ({
-      ...subset,
-      builtIn: false,
-    }));
+    const customSubsets = subsetsLoadedState.current
+      ? subsetsState.current.map((subset) => ({
+          ...subset,
+          builtIn: false,
+        }))
+      : [];
 
     return {
       subsets: [...defaultSubsets, ...customSubsets],
       defaultSubsets,
       customSubsets,
-      loaded: true,
+      loaded: subsetsLoadedState.current,
     };
   },
   useSessionSolves: (sessionId: string | null) => (sessionId ? sessionSolvesState.current : []),
@@ -93,6 +99,7 @@ function setupTestState(overrides: Partial<typeof settingsState> = {}) {
     buildAlgorithm({ id: "op:corner:A:CD", target: "CD", algorithm: "L U L' U'" }),
   ];
   subsetsState.current = [];
+  subsetsLoadedState.current = true;
   sessionSolvesState.current = [];
   settingsState.primaryMethod = "op";
   settingsState.flashcardOrder = "sequential";
@@ -288,6 +295,55 @@ describe("AlgorithmTrainer", () => {
     ).toBeTruthy();
   });
 
+  it("waits for a custom subset to load before choosing a card", () => {
+    subsetsLoadedState.current = false;
+    subsetsState.current = [
+      {
+        id: "only-cd",
+        name: "Only CD",
+        type: "algorithm",
+        items: ["op:corner:A:CD"],
+        createdAt: 1,
+      },
+    ];
+    act(() =>
+      useTrainerStore
+        .getState()
+        .setActiveAlgorithmSubsetId("only-cd"),
+    );
+
+    const view = renderTrainer();
+
+    expect(screen.getByText("Loading algorithms…")).toBeTruthy();
+    expect(screen.queryByText(/No algorithms are available/)).toBeNull();
+    expect(screen.queryByText("AB")).toBeNull();
+
+    subsetsLoadedState.current = true;
+    view.rerender(
+      <MemoryRouter>
+        <AlgorithmTrainer />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getAllByText("CD").length).toBeGreaterThan(0);
+    expect(screen.queryByText("AB")).toBeNull();
+    expect(screen.queryByText(/No algorithms are available/)).toBeNull();
+  });
+
+  it("shows a loading state instead of the empty subset message while algorithms load", () => {
+    algorithmsState.current = undefined;
+    act(() =>
+      useTrainerStore
+        .getState()
+        .setActiveAlgorithmSubsetId("default:algorithm:corners"),
+    );
+
+    renderTrainer();
+
+    expect(screen.getByText("Loading algorithms…")).toBeTruthy();
+    expect(screen.queryByText(/No algorithms are available/)).toBeNull();
+  });
+
   it("resets to a target from the new subset when switching between subsets", async () => {
     subsetsState.current = [
       {
@@ -390,6 +446,15 @@ describe("AlgorithmTrainer", () => {
       within(dialog).getByText(/Old Pochmann.*corner.*buffer A/),
     ).toBeTruthy();
 
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+    fireEvent.click(screen.getByRole("button", { name: /Delete attempt/ }));
+
+    expect(confirmSpy).toHaveBeenCalledWith(
+      "Delete this attempt? This cannot be undone.",
+    );
+    expect(deleteSolveMock).not.toHaveBeenCalled();
+
+    confirmSpy.mockReturnValue(true);
     fireEvent.click(screen.getByRole("button", { name: /Delete attempt/ }));
     await waitFor(() => expect(deleteSolveMock).toHaveBeenCalledWith(11));
   });
@@ -470,6 +535,112 @@ describe("AlgorithmTrainer Timer Tests", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it("keeps the last recorded time and new PB visible after advancing", async () => {
+    settingsState.timerHoldDurationMs = 0;
+    const nowSpy = vi.spyOn(performance, "now").mockReturnValue(0);
+    renderTrainer();
+
+    const timer = screen.getByRole("group", { name: "Algorithm timer" });
+    expect(within(timer).getByTestId("timer-result-badges").textContent).toBe("");
+    expect(within(timer).getByTestId("timer-result").textContent).toBe("");
+
+    fireEvent.keyDown(window, { code: "Space" });
+    fireEvent.keyUp(window, { code: "Space" });
+
+    nowSpy.mockReturnValue(1234);
+    fireEvent.keyDown(window, { code: "Space" });
+
+    await waitFor(() =>
+      expect(recordAttemptMock).toHaveBeenCalledWith(
+        "op:corner:A:AB",
+        "session-1",
+        1234,
+      ),
+    );
+    await waitFor(() => expect(screen.getByText("New PB!")).toBeTruthy());
+
+    expect(within(timer).getByText("1.23s")).toBeTruthy();
+    expect(screen.queryByText("0.00s")).toBeNull();
+    await waitFor(() =>
+      expect(screen.getAllByText("CD").length).toBeGreaterThan(0),
+    );
+    expect(within(timer).getByText("AB")).toBeTruthy();
+    expect(within(timer).getByText("R U R' U'")).toBeTruthy();
+
+    const resultText = timer.textContent ?? "";
+    expect(resultText.indexOf("1.23s")).toBeLessThan(
+      resultText.indexOf("New PB!"),
+    );
+    expect(resultText.indexOf("New PB!")).toBeLessThan(
+      resultText.indexOf("AB"),
+    );
+    expect(resultText.indexOf("AB")).toBeLessThan(
+      resultText.indexOf("R U R' U'"),
+    );
+
+    fireEvent.keyDown(window, { code: "Space" });
+    expect(screen.getByText("0.00s")).toBeTruthy();
+    expect(within(timer).queryByText("AB")).toBeNull();
+    expect(within(timer).queryByText("R U R' U'")).toBeNull();
+    expect(within(timer).queryByText("New PB!")).toBeNull();
+    expect(within(timer).getByTestId("timer-result-badges").textContent).toBe("");
+    expect(within(timer).getByTestId("timer-result").textContent).toBe("");
+  });
+
+  it("keeps Space reserved for the timer when a trainer button has focus", () => {
+    settingsState.timerHoldDurationMs = 300;
+    const nowSpy = vi.spyOn(performance, "now").mockReturnValue(100);
+    renderTrainer();
+
+    const showButton = screen.getByRole("button", { name: "Show algorithm" });
+    showButton.focus();
+
+    const keyDown = new KeyboardEvent("keydown", {
+      code: "Space",
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      showButton.dispatchEvent(keyDown);
+    });
+
+    expect(keyDown.defaultPrevented).toBe(true);
+    expect(screen.getByText("Hold")).toBeTruthy();
+
+    const repeatKeyDown = new KeyboardEvent("keydown", {
+      code: "Space",
+      bubbles: true,
+      cancelable: true,
+      repeat: true,
+    });
+    act(() => {
+      showButton.dispatchEvent(repeatKeyDown);
+    });
+    expect(repeatKeyDown.defaultPrevented).toBe(true);
+
+    nowSpy.mockReturnValue(500);
+    fireEvent.keyUp(showButton, { code: "Space" });
+    expect(screen.getByText("Execute")).toBeTruthy();
+  });
+
+  it("arms the timer when only auto-repeat Space events are observed", async () => {
+    renderTrainer();
+
+    fireEvent.keyDown(window, { code: "Space", repeat: true });
+
+    expect(screen.getByText("Keep holding Space…")).toBeTruthy();
+    await waitFor(
+      () =>
+        expect(
+          screen.getByText("Release Space to start the timer."),
+        ).toBeTruthy(),
+      { timeout: 2_000 },
+    );
+
+    fireEvent.keyUp(window, { code: "Space" });
+    expect(screen.getByText("Execute")).toBeTruthy();
   });
 
   it.skip("times a hold/release run, records it as complete, and auto-advances", async () => {

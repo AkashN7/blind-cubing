@@ -78,6 +78,19 @@ const PAGE_SHORTCUTS: Record<
     label: "Algorithm validator",
     shortcuts: () => [],
   },
+  "/cubie-trainer": {
+    label: "Cubie trainer",
+    shortcuts: () => [
+      {
+        keys: ["←/→/↑/↓"],
+        action: "Rotate the cube when the cube view is focused",
+      },
+      {
+        keys: ["Enter"],
+        action: "Check the letter, or start a new piece after a correct answer",
+      },
+    ],
+  },
   "/scramble-trainer": {
     label: "Scramble trainer",
     shortcuts: ({ isMac }) => [

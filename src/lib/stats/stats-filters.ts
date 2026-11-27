@@ -1,4 +1,8 @@
 import type { ActiveFilter } from "@/lib/filters/filter-definitions";
+import {
+  includesAnyTerm,
+  splitFilterTerms,
+} from "@/lib/filters/term-matching";
 import type {
   AlgorithmAttemptRow,
   AlgorithmPerformanceRow,
@@ -10,23 +14,23 @@ function filterValue(filters: readonly ActiveFilter[], key: string): string {
   return filters.find((filter) => filter.key === key)?.value.trim().toLowerCase() ?? "";
 }
 
-function includesText(value: string | null | undefined, query: string): boolean {
-  return !query || (value ?? "").toLowerCase().includes(query);
+function filterTerms(filters: readonly ActiveFilter[], key: string): string[] {
+  return splitFilterTerms(filters.find((filter) => filter.key === key)?.value);
 }
 
 export function filterMemoPairRows(
   rows: readonly MemoPairRow[],
   filters: readonly ActiveFilter[],
 ): MemoPairRow[] {
-  const pair = filterValue(filters, "stats_pair").toUpperCase();
-  const word = filterValue(filters, "stats_word");
+  const pairTerms = filterTerms(filters, "stats_pair");
+  const wordTerms = filterTerms(filters, "stats_word");
   const kind = filterValue(filters, "stats_kind");
   const status = filterValue(filters, "stats_status");
   const due = filterValue(filters, "stats_due");
 
   return rows.filter((row) => {
-    if (pair && !row.pair.id.toUpperCase().includes(pair)) return false;
-    if (!includesText(row.pair.word, word)) return false;
+    if (!includesAnyTerm(row.pair.id, pairTerms)) return false;
+    if (!includesAnyTerm(row.pair.word, wordTerms)) return false;
     if (kind && row.kind !== kind) return false;
     if (status && row.status !== status) return false;
     if (due === "due" && !row.due) return false;
@@ -40,16 +44,16 @@ export function filterAlgorithmPerformanceRows(
   rows: readonly AlgorithmPerformanceRow[],
   filters: readonly ActiveFilter[],
 ): AlgorithmPerformanceRow[] {
-  const target = filterValue(filters, "stats_target");
-  const algorithm = filterValue(filters, "stats_algorithm");
+  const targetTerms = filterTerms(filters, "stats_target");
+  const algorithmTerms = filterTerms(filters, "stats_algorithm");
   const method = filterValue(filters, "stats_method");
   const pieceType = filterValue(filters, "stats_pieceType");
   const verification = filterValue(filters, "stats_verification");
   const hint = filterValue(filters, "stats_hint");
 
   return rows.filter((row) => {
-    if (!includesText(row.algorithm.target, target)) return false;
-    if (!includesText(row.algorithm.algorithm, algorithm)) return false;
+    if (!includesAnyTerm(row.algorithm.target, targetTerms)) return false;
+    if (!includesAnyTerm(row.algorithm.algorithm, algorithmTerms)) return false;
     if (method && row.algorithm.method !== method) return false;
     if (pieceType && row.algorithm.pieceType !== pieceType) return false;
     if (verification && row.verification !== verification) return false;
@@ -65,15 +69,15 @@ export function filterAlgorithmAttemptRows(
   rows: readonly AlgorithmAttemptRow[],
   filters: readonly ActiveFilter[],
 ): AlgorithmAttemptRow[] {
-  const target = filterValue(filters, "stats_target");
-  const algorithm = filterValue(filters, "stats_algorithm");
+  const targetTerms = filterTerms(filters, "stats_target");
+  const algorithmTerms = filterTerms(filters, "stats_algorithm");
   const method = filterValue(filters, "stats_method");
   const pieceType = filterValue(filters, "stats_pieceType");
   const hint = filterValue(filters, "stats_hint");
 
   return rows.filter((row) => {
-    if (!includesText(row.algorithmTarget, target)) return false;
-    if (!includesText(row.algorithm?.algorithm, algorithm)) return false;
+    if (!includesAnyTerm(row.algorithmTarget, targetTerms)) return false;
+    if (!includesAnyTerm(row.algorithm?.algorithm, algorithmTerms)) return false;
     if (method && row.method !== method) return false;
     if (pieceType && row.pieceType !== pieceType) return false;
     if (hint === "clean" && row.hintUsed) return false;
@@ -86,14 +90,14 @@ export function filterTimerSessionRows(
   rows: readonly TimerSessionSummary[],
   filters: readonly ActiveFilter[],
 ): TimerSessionSummary[] {
-  const session = filterValue(filters, "stats_session");
-  return rows.filter((row) => includesText(row.name, session));
+  const sessionTerms = filterTerms(filters, "stats_session");
+  return rows.filter((row) => includesAnyTerm(row.name, sessionTerms));
 }
 
 export function filterTimerSolveRows(
   rows: readonly TimerSolveRow[],
   filters: readonly ActiveFilter[],
 ): TimerSolveRow[] {
-  const session = filterValue(filters, "stats_session");
-  return rows.filter((row) => includesText(row.sessionName, session));
+  const sessionTerms = filterTerms(filters, "stats_session");
+  return rows.filter((row) => includesAnyTerm(row.sessionName, sessionTerms));
 }

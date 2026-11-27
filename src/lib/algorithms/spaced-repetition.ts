@@ -99,8 +99,17 @@ export function calculateMemoReview(
             ? 6
             : Math.min(MAX_REVIEW_INTERVAL_DAYS, Math.max(1, Math.round(interval * nextEase)));
 
+  let nextStatus: ReviewStatus;
+  if (interval >= MAX_REVIEW_INTERVAL_DAYS && qualityScore >= 3) {
+    nextStatus = "mastered";
+  } else if (nextRepetitions < 3) {
+    nextStatus = "learning";
+  } else {
+    nextStatus = "reviewing";
+  }
+
   return {
-    nextStatus: nextRepetitions < 3 ? "learning" : "reviewing",
+    nextStatus,
     nextInterval,
     easeFactor: nextEase,
     nextReviewAt: now + nextInterval * 24 * 60 * 60 * 1000,

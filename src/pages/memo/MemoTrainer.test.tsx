@@ -2,22 +2,23 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router";
-import { MemoTrainer } from "./MemoTrainer";
+import type {
+  MemoPair,
+  MemoTrainingMode,
+  MemoTrainingProgress,
+} from "@/db/database";
+import { useSettingsStore } from "@/stores/settings-store";
 import { useTrainerStore } from "@/stores/trainer-store";
+import { MemoTrainer } from "./MemoTrainer";
 
-const {
-  addReviewMock,
-  updateMock,
-  getPairMock,
-  getMemoPairsMock,
-  getFlashcardOrderMock,
-} = vi.hoisted(() => ({
-  addReviewMock: vi.fn(),
-  updateMock: vi.fn(),
-  getPairMock: vi.fn(),
-  getMemoPairsMock: vi.fn(),
-  getFlashcardOrderMock: vi.fn(),
-}));
+const { addReviewMock, updateMock, getPairMock, getMemoPairsMock } = vi.hoisted(
+  () => ({
+    addReviewMock: vi.fn(),
+    updateMock: vi.fn(),
+    getPairMock: vi.fn(),
+    getMemoPairsMock: vi.fn(),
+  }),
+);
 
 const defaultSubset = {
   id: "default:memo:edges",
@@ -67,11 +68,6 @@ vi.mock("@/db/database", () => ({
   },
 }));
 
-vi.mock("@/stores/settings-store", () => ({
-  useSettingsStore: (selector: (state: { flashcardOrder: string }) => unknown) =>
-    selector({ flashcardOrder: getFlashcardOrderMock() }),
-}));
-
 vi.mock("@/lib/timer/timer-engine", () => ({
   createCardTimer: () => ({
     reset: vi.fn(),
@@ -80,10 +76,52 @@ vi.mock("@/lib/timer/timer-engine", () => ({
   }),
 }));
 
+function progress(
+  overrides: Partial<MemoTrainingProgress> = {},
+): MemoTrainingProgress {
+  return {
+    status: "new",
+    interval: 0,
+    easeFactor: 2.5,
+    repetitions: 0,
+    correctCount: 0,
+    incorrectCount: 0,
+    ...overrides,
+  };
+}
+
+function memoPair(id: string, word: string): MemoPair {
+  return {
+    id,
+    word,
+    progress: {
+      "pair-to-word": progress(),
+      "word-to-pair": progress(),
+    },
+  };
+}
+
+function withProgress(
+  pair: MemoPair,
+  mode: MemoTrainingMode,
+  patch: Partial<MemoTrainingProgress>,
+): MemoPair {
+  return {
+    ...pair,
+    progress: {
+      ...pair.progress,
+      [mode]: {
+        ...pair.progress[mode],
+        ...patch,
+      },
+    },
+  };
+}
+
 describe("MemoTrainer", () => {
   const initialPairs = [
-    { id: "AB", word: "Apple", status: "new" as const, correctCount: 0, incorrectCount: 0 },
-    { id: "AC", word: "Acorn", status: "new" as const, correctCount: 0, incorrectCount: 0 },
+    memoPair("AB", "Apple"),
+    memoPair("AC", "Acorn"),
   ];
 
   // Helper to mock Math.random for deterministic random mode tests
@@ -100,14 +138,30 @@ describe("MemoTrainer", () => {
     addReviewMock.mockClear();
     updateMock.mockClear();
     getMemoPairsMock.mockReturnValue(initialPairs);
-    getFlashcardOrderMock.mockReturnValue("sequential");
-    const pairState = new Map(initialPairs.map((pair) => [pair.id, { ...pair }]));
+    const pairState = new Map(
+      initialPairs.map((pair) => [
+        pair.id,
+        {
+          ...pair,
+          progress: {
+            "pair-to-word": { ...pair.progress["pair-to-word"] },
+            "word-to-pair": { ...pair.progress["word-to-pair"] },
+          },
+        },
+      ]),
+    );
     getPairMock.mockImplementation(async (id: string) => pairState.get(id));
     updateMock.mockImplementation(async (id: string, patch: Record<string, unknown>) => {
       const pair = pairState.get(id);
       if (pair) Object.assign(pair, patch);
     });
     act(() => useTrainerStore.setState({ activeSubsetId: null }));
+    act(() =>
+      useSettingsStore.setState({
+        flashcardOrder: "sequential",
+        memoTrainingMode: "pair-to-word",
+      }),
+    );
   });
 
   const renderTrainer = () =>
@@ -116,15 +170,28 @@ describe("MemoTrainer", () => {
         <MemoTrainer />
       </MemoryRouter>,
     );
-  const getCurrentPairId = () => {
-    const promptText = screen.getByText("Prompt").parentElement?.textContent ?? "";
-    return ["AB", "AC"].find((id) => promptText.includes(id))!;
+  const getPromptContainer = (label: string) => {
+    const labelElement = screen.getByText(label);
+    return labelElement.parentElement as HTMLElement;
   };
-  const getWord = (pairId: string) => initialPairs.find((pair) => pair.id === pairId)!.word;
+  const getCurrentPairId = () => {
+    const promptText = getPromptContainer("Letter pair").textContent ?? "";
+    const pair = initialPairs.find((item) => promptText.includes(item.id));
+    if (!pair) throw new Error("Could not determine the current pair.");
+    return pair.id;
+  };
+  const getCurrentWordPairId = () => {
+    const promptText = getPromptContainer("Memo word").textContent ?? "";
+    const pair = initialPairs.find((item) => promptText.includes(item.word));
+    if (!pair) throw new Error("Could not determine the current pair.");
+    return pair.id;
+  };
+  const getWord = (pairId: string) =>
+    initialPairs.find((pair) => pair.id === pairId)!.word;
 
   it("keeps the current pair after a wrong submission and increments its incorrect count", async () => {
     const user = userEvent.setup();
-    getFlashcardOrderMock.mockReturnValue("random");
+    act(() => useSettingsStore.setState({ flashcardOrder: "random" }));
     // Mock Math.random to always pick the second item (index 1) for predictability
     mockRandom([0.9, 0.1]);
     const { rerender } = renderTrainer();
@@ -137,19 +204,24 @@ describe("MemoTrainer", () => {
       expect(updateMock).toHaveBeenCalledWith(
         pairBeforeSubmission,
         expect.objectContaining({
-          incorrectCount: 1,
-          status: "new",
-          interval: 0,
-          repetitions: 0,
+          progress: expect.objectContaining({
+            "pair-to-word": expect.objectContaining({
+              incorrectCount: 1,
+              status: "new",
+              interval: 0,
+              repetitions: 0,
+            }),
+          }),
         }),
       );
     });
     getMemoPairsMock.mockReturnValue(
       initialPairs
-        .map((pair) => ({
-          ...pair,
-          incorrectCount: pair.id === pairBeforeSubmission ? 1 : pair.incorrectCount,
-        }))
+        .map((pair) =>
+          pair.id === pairBeforeSubmission
+            ? withProgress(pair, "pair-to-word", { incorrectCount: 1 })
+            : pair,
+        )
         .reverse(),
     );
     rerender(
@@ -194,19 +266,28 @@ describe("MemoTrainer", () => {
     expect(updateMock).toHaveBeenCalledWith(
       currentPair,
       expect.objectContaining({
-        incorrectCount: 1,
-        status: "new",
-        interval: 0,
-        repetitions: 0,
+        progress: expect.objectContaining({
+          "pair-to-word": expect.objectContaining({
+            incorrectCount: 1,
+            status: "new",
+            interval: 0,
+            repetitions: 0,
+          }),
+        }),
       }),
     );
     expect(updateMock.mock.calls[0][1]).toMatchObject({
-      correctCount: 0,
-      incorrectCount: 1,
+      progress: {
+        "pair-to-word": {
+          correctCount: 0,
+          incorrectCount: 1,
+        },
+      },
     });
     expect(addReviewMock).toHaveBeenCalledWith(
       expect.objectContaining({
         pairId: currentPair,
+        mode: "pair-to-word",
         correct: false,
         source: "reveal",
       }),
@@ -229,18 +310,26 @@ describe("MemoTrainer", () => {
       expect(updateMock).toHaveBeenCalledWith(
         currentPair,
         expect.objectContaining({
-          correctCount: 1,
-          status: "learning",
-          interval: expect.closeTo(1 / 1440),
-          repetitions: 1,
-          easeFactor: 2.7,
+          progress: expect.objectContaining({
+            "pair-to-word": expect.objectContaining({
+              correctCount: 1,
+              status: "learning",
+              interval: expect.closeTo(1 / 1440),
+              repetitions: 1,
+              easeFactor: 2.7,
+            }),
+          }),
         }),
       );
     });
-    // With SRS mode, the next card should be different (due/new/upcoming logic)
-    // Since both are new, it will pick the first one, which could be the same or different
-    // Just verify the SRS update happened
-    expect(updateMock).toHaveBeenCalled();
+    expect(addReviewMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pairId: currentPair,
+        mode: "pair-to-word",
+        correct: true,
+        source: "typed",
+      }),
+    );
   });
 
   it("stays on the same pair and counts a wrong submission after revealing the answer", async () => {
@@ -258,19 +347,24 @@ describe("MemoTrainer", () => {
       expect(updateMock).toHaveBeenCalledWith(
         currentPair,
         expect.objectContaining({
-          incorrectCount: 2,
-          status: "new",
-          interval: 0,
-          repetitions: 0,
+          progress: expect.objectContaining({
+            "pair-to-word": expect.objectContaining({
+              incorrectCount: 2,
+              status: "new",
+              interval: 0,
+              repetitions: 0,
+            }),
+          }),
         }),
       );
     });
     getMemoPairsMock.mockReturnValue([
       ...initialPairs
-        .map((pair) => ({
-          ...pair,
-          incorrectCount: pair.id === currentPair ? 2 : pair.incorrectCount,
-        }))
+        .map((pair) =>
+          pair.id === currentPair
+            ? withProgress(pair, "pair-to-word", { incorrectCount: 2 })
+            : pair,
+        )
         .reverse(),
     ]);
     rerender(
@@ -339,7 +433,11 @@ describe("MemoTrainer", () => {
     await waitFor(() => expect(screen.getByText(getWord(currentPair))).toBeTruthy());
     expect(updateMock).toHaveBeenCalledWith(
       currentPair,
-      expect.objectContaining({ incorrectCount: 1 }),
+      expect.objectContaining({
+        progress: expect.objectContaining({
+          "pair-to-word": expect.objectContaining({ incorrectCount: 1 }),
+        }),
+      }),
     );
   });
 
@@ -363,26 +461,134 @@ describe("MemoTrainer", () => {
   });
 
   it("prioritizes the next due card when SRS ordering is enabled", () => {
-    getFlashcardOrderMock.mockReturnValue("srs");
+    act(() => useSettingsStore.setState({ flashcardOrder: "srs" }));
     const now = Date.now();
     getMemoPairsMock.mockReturnValue([
-      {
-        ...initialPairs[0],
+      withProgress(initialPairs[0], "pair-to-word", {
         status: "reviewing",
         interval: 6,
         nextReviewAt: now + 3 * 24 * 60 * 60 * 1000,
-      },
-      {
-        ...initialPairs[1],
+      }),
+      withProgress(initialPairs[1], "pair-to-word", {
         status: "learning",
         interval: 1,
         nextReviewAt: now - 1000,
-      },
+      }),
     ]);
     renderTrainer();
 
     expect(getCurrentPairId()).toBe("AC");
     expect(screen.getByText(/learning · due now/i)).toBeTruthy();
+  });
+
+  it("switches to Word → Pair and hides the letter pair in the prompt", async () => {
+    const user = userEvent.setup();
+    renderTrainer();
+
+    const currentPair = getCurrentPairId();
+    const currentWord = getWord(currentPair);
+    await user.click(screen.getByRole("tab", { name: "Word → Pair" }));
+
+    await waitFor(() => expect(screen.getByText("Memo word")).toBeTruthy());
+    expect(getPromptContainer("Memo word").textContent).toContain(currentWord);
+    expect(screen.queryByText(currentPair)).toBeNull();
+    expect(
+      screen.getByText(
+        "Recall the letter pair for the shown word and type it to check your answer.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("accepts a case-insensitive letter pair answer in Word → Pair mode", async () => {
+    const user = userEvent.setup();
+    renderTrainer();
+
+    await user.click(screen.getByRole("tab", { name: "Word → Pair" }));
+    await waitFor(() => expect(screen.getByText("Memo word")).toBeTruthy());
+
+    const currentPair = getCurrentWordPairId();
+    await user.type(
+      screen.getByRole("textbox", { name: "Your answer" }),
+      `${currentPair.toLowerCase()}{Enter}`,
+    );
+
+    await waitFor(() => {
+      expect(updateMock).toHaveBeenCalledWith(
+        currentPair,
+        expect.objectContaining({
+          progress: expect.objectContaining({
+            "pair-to-word": expect.objectContaining({ correctCount: 0 }),
+            "word-to-pair": expect.objectContaining({
+              correctCount: 1,
+              incorrectCount: 0,
+              status: "learning",
+              repetitions: 1,
+            }),
+          }),
+        }),
+      );
+    });
+    expect(addReviewMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pairId: currentPair,
+        mode: "word-to-pair",
+        correct: true,
+        source: "typed",
+      }),
+    );
+  });
+
+  it("resets session stats and the answer field when the direction changes", async () => {
+    const user = userEvent.setup();
+    renderTrainer();
+
+    const currentPair = getCurrentPairId();
+    await user.type(
+      screen.getByRole("textbox", { name: "Your answer" }),
+      `${getWord(currentPair)}{Enter}`,
+    );
+    await waitFor(() => expect(screen.getByText("1 correct")).toBeTruthy());
+
+    await user.click(screen.getByRole("tab", { name: "Word → Pair" }));
+
+    await waitFor(() => expect(screen.getByText("0 correct")).toBeTruthy());
+    expect(screen.getByText("0 wrong")).toBeTruthy();
+    expect(
+      (screen.getByRole("textbox", { name: "Your answer" }) as HTMLInputElement)
+        .value,
+    ).toBe("");
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("excludes pairs without memo words from Word → Pair training", async () => {
+    getMemoPairsMock.mockReturnValue([
+      { ...initialPairs[0], word: "" },
+      initialPairs[1],
+    ]);
+    const user = userEvent.setup();
+    renderTrainer();
+
+    await user.click(screen.getByRole("tab", { name: "Word → Pair" }));
+
+    await waitFor(() => expect(screen.getByText("Acorn")).toBeTruthy());
+    expect(screen.queryByText("Apple")).toBeNull();
+    expect(getPromptContainer("Memo word").textContent).toContain("Acorn");
+  });
+
+  it("shows a direction-specific empty state when no pair has a memo word", async () => {
+    getMemoPairsMock.mockReturnValue([{ ...initialPairs[0], word: "" }]);
+    const user = userEvent.setup();
+    renderTrainer();
+
+    await user.click(screen.getByRole("tab", { name: "Word → Pair" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          "Add memo words in the manager to train Word → Pair, or switch to Pair → Word.",
+        ),
+      ).toBeTruthy();
+    });
   });
 
   it("lets the user select a subset on the trainer and limits cards to its pairs", async () => {

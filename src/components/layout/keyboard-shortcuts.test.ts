@@ -9,6 +9,7 @@ const PAGES = [
   ["/algorithms", "Algorithm manager"],
   ["/algorithms/train", "Algorithm trainer"],
   ["/algorithms/validator", "Algorithm validator"],
+  ["/cubie-trainer", "Cubie trainer"],
   ["/scramble-trainer", "Scramble trainer"],
   ["/timer", "Timer"],
   ["/stats", "Statistics"],
@@ -37,6 +38,9 @@ describe("getShortcutGuide", () => {
     expect(actions("/memo/train")).toContain("Reveal the memo word (marks it incorrect)");
     expect(actions("/algorithms/train")).toContain(
       "Reveal the next algorithm move (uses a hint)",
+    );
+    expect(actions("/cubie-trainer")).toContain(
+      "Rotate the cube when the cube view is focused",
     );
     expect(actions("/scramble-trainer")).toContain(
       "Verify memo from anywhere on the page",

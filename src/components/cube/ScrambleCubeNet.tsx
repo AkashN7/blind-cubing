@@ -4,6 +4,7 @@ import {
   cubeNetForScramble,
   type CubeNetState,
 } from "@/lib/cube/cube-net";
+import { CUBE_FACE_COLORS } from "@/lib/cube/face-colors";
 import type { CubeFace } from "@/lib/cube/speffz";
 import { cn } from "@/lib/utils";
 
@@ -24,15 +25,6 @@ const FACE_POSITIONS: Record<CubeFace, { x: number; y: number }> = {
   R: { x: FACE_PITCH * 2, y: NET_TOP + FACE_PITCH },
   B: { x: FACE_PITCH * 3, y: NET_TOP + FACE_PITCH },
   D: { x: FACE_PITCH, y: NET_TOP + FACE_PITCH * 2 },
-};
-
-const STICKER_COLORS: Record<CubeFace, string> = {
-  U: "#f8fafc",
-  D: "#facc15",
-  F: "#22c55e",
-  B: "#3b82f6",
-  R: "#dc2626",
-  L: "#f97316",
 };
 
 interface NetResult {
@@ -119,7 +111,7 @@ export function ScrambleCubeNet({
                       width={STICKER_SIZE}
                       height={STICKER_SIZE}
                       rx={3}
-                      fill={STICKER_COLORS[facelet.color]}
+                      fill={CUBE_FACE_COLORS[facelet.color]}
                       stroke="rgba(15, 23, 42, 0.38)"
                       strokeWidth={1}
                       vectorEffect="non-scaling-stroke"

@@ -1,4 +1,5 @@
 import type { KPattern } from "cubing/kpuzzle";
+import { FACE_LAYOUT } from "./face-layout";
 import { occupantAt, type OrbitData } from "./letter-state";
 import { patternForAlg } from "./model";
 import {
@@ -27,48 +28,6 @@ export interface CubeNetFacelet {
 }
 
 export type CubeNetState = Record<CubeFace, CubeNetFacelet[]>;
-
-interface FaceLayout {
-  corners: readonly [
-    SpeffzLetter,
-    SpeffzLetter,
-    SpeffzLetter,
-    SpeffzLetter,
-  ];
-  edges: readonly [
-    SpeffzLetter,
-    SpeffzLetter,
-    SpeffzLetter,
-    SpeffzLetter,
-  ];
-}
-
-const FACE_LAYOUT: Record<CubeFace, FaceLayout> = {
-  U: {
-    corners: ["A", "B", "D", "C"],
-    edges: ["A", "B", "C", "D"],
-  },
-  L: {
-    corners: ["E", "F", "H", "G"],
-    edges: ["E", "F", "G", "H"],
-  },
-  F: {
-    corners: ["I", "J", "L", "K"],
-    edges: ["I", "J", "K", "L"],
-  },
-  R: {
-    corners: ["M", "N", "P", "O"],
-    edges: ["M", "N", "O", "P"],
-  },
-  B: {
-    corners: ["Q", "R", "T", "S"],
-    edges: ["Q", "R", "S", "T"],
-  },
-  D: {
-    corners: ["U", "V", "X", "W"],
-    edges: ["U", "V", "W", "X"],
-  },
-};
 
 function resolvedFacelet(
   face: CubeFace,

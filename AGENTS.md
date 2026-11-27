@@ -76,6 +76,10 @@ types, routing, or bundling. The build runs `tsc -b` before Vite.
 - Memo-pair IDs and algorithm IDs are stable keys referenced by subsets and
   trainer state. Preserve IDs when editing records or seed data, and account
   for references when deleting records.
+- `MemoPair.progress` stores independent `pair-to-word` and `word-to-pair`
+  schedules and lifetime counts. Dexie v9 and backup-import normalization move
+  legacy flat memo fields and review events without a `mode` into
+  `pair-to-word`; preserve this when changing the schema or import format.
 - Speffz uses the 24 letters A–X. `allLetterPairs()` generates 576 ordered
   pairs, but default memo seeding deliberately excludes same-letter pairs.
   Users may create custom pairs. Default algorithms are built from the
@@ -111,12 +115,25 @@ types, routing, or bundling. The build runs `tsc -b` before Vite.
   schedule to New/due now; after revealing, a correct typed answer advances
   without an additional correct/incorrect count. The revealed answer stays
   visible after a wrong attempt. Enter submits; Tab reveals the answer.
+- The selected memo direction is persisted in `memoTrainingMode` and shared by
+  the trainer and manager. Changing it starts a fresh training session.
+  `word-to-pair` excludes pairs without a memo word and compares letter-pair
+  answers case-insensitively. Editing a memo word resets both schedules while
+  preserving counts. The manager's per-pair reset clears the selected
+  direction's schedule and counts after confirmation.
 - The memo manager table shows the active subset, while the create/edit
   subset dialog searches and selects from the full pair list. Its “select all”
   control applies to the currently visible filtered rows.
+- Text filters in the memo/algorithm managers, their subset editors, and the
+  stats tables split comma-separated input and match any value; separate
+  filters still combine with AND. Select filters stay single-valued, empty
+  tokens are ignored, and single-letter filters compare whole tokens to one
+  letter.
 - Algorithm training uses the configured primary method and optional
   algorithm subset. Progressive reveal and keyboard controls should not
   interfere with typing in form controls or interacting with dialogs.
+  Deleting all attempts from an algorithm's history resets its learning status
+  and stored best/last times.
 - Live IndexedDB updates can reorder or refresh trainer data. Keep the active
   training item stable by ID rather than relying only on an array index.
 - Keep memo scheduling isolated from algorithm scheduling unless a behavior

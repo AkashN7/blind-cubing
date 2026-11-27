@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { MemoPair } from "@/db/database";
+import type { MemoPair, MemoTrainingProgress } from "@/db/database";
 import { recordMemoReview } from "./memo-training";
 
 const { pairGetMock, pairUpdateMock, reviewAddMock } = vi.hoisted(() => ({
@@ -24,85 +24,180 @@ vi.mock("@/db/database", () => ({
   },
 }));
 
-const pair: MemoPair = {
-  id: "AB",
-  word: "Apple",
-  status: "new",
-  correctCount: 0,
-  incorrectCount: 0,
-  interval: 0,
-  easeFactor: 2.5,
-  repetitions: 0,
-};
+function progress(
+  overrides: Partial<MemoTrainingProgress> = {},
+): MemoTrainingProgress {
+  return {
+    status: "new",
+    interval: 0,
+    easeFactor: 2.5,
+    repetitions: 0,
+    correctCount: 0,
+    incorrectCount: 0,
+    ...overrides,
+  };
+}
+
+function memoPair(overrides: Partial<MemoPair> = {}): MemoPair {
+  return {
+    id: "AB",
+    word: "Apple",
+    progress: {
+      "pair-to-word": progress(),
+      "word-to-pair": progress(),
+    },
+    ...overrides,
+  };
+}
 
 describe("recordMemoReview", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    pairGetMock.mockResolvedValue({ ...pair });
+    pairGetMock.mockResolvedValue(memoPair());
   });
 
-  it("updates the pair schedule and appends a typed review event", async () => {
+  it("updates the selected direction and appends a typed review event", async () => {
     const now = Date.UTC(2026, 0, 1);
-    const outcome = await recordMemoReview("AB", true, "typed", now);
+    const outcome = await recordMemoReview(
+      "AB",
+      "pair-to-word",
+      true,
+      "typed",
+      now,
+    );
 
     expect(outcome.correctCount).toBe(1);
     expect(outcome.incorrectCount).toBe(0);
-    expect(pairUpdateMock).toHaveBeenCalledWith(
-      "AB",
-      expect.objectContaining({
-        correctCount: 1,
-        incorrectCount: 0,
-        status: "learning",
-        interval: expect.any(Number),
-        repetitions: 1,
-        lastReviewed: now,
+    expect(pairUpdateMock).toHaveBeenCalledWith("AB", {
+      progress: expect.objectContaining({
+        "pair-to-word": expect.objectContaining({
+          correctCount: 1,
+          incorrectCount: 0,
+          status: "learning",
+          interval: expect.any(Number),
+          repetitions: 1,
+          lastReviewed: now,
+        }),
+        "word-to-pair": progress(),
       }),
-    );
+    });
     expect(reviewAddMock).toHaveBeenCalledWith({
       pairId: "AB",
+      mode: "pair-to-word",
       timestamp: now,
       correct: true,
       source: "typed",
     });
   });
 
-  it("resets the schedule when an answer is revealed", async () => {
-    pairGetMock.mockResolvedValue({
-      ...pair,
-      status: "reviewing",
-      correctCount: 4,
-      incorrectCount: 2,
-      interval: 12,
-      repetitions: 4,
-    });
+  it("resets only the selected schedule when an answer is revealed", async () => {
+    pairGetMock.mockResolvedValue(
+      memoPair({
+        progress: {
+          "pair-to-word": progress({
+            status: "reviewing",
+            correctCount: 4,
+            incorrectCount: 2,
+            interval: 12,
+            repetitions: 4,
+          }),
+          "word-to-pair": progress({
+            status: "mastered",
+            correctCount: 8,
+            incorrectCount: 1,
+            interval: 20,
+            repetitions: 6,
+          }),
+        },
+      }),
+    );
     const now = Date.UTC(2026, 0, 2);
-    const outcome = await recordMemoReview("AB", false, "reveal", now);
+    const outcome = await recordMemoReview(
+      "AB",
+      "pair-to-word",
+      false,
+      "reveal",
+      now,
+    );
 
     expect(outcome.correctCount).toBe(4);
     expect(outcome.incorrectCount).toBe(3);
-    expect(pairUpdateMock).toHaveBeenCalledWith(
-      "AB",
+    expect(pairUpdateMock).toHaveBeenCalledWith("AB", {
+      progress: expect.objectContaining({
+        "pair-to-word": expect.objectContaining({
+          correctCount: 4,
+          incorrectCount: 3,
+          status: "new",
+          interval: 0,
+          repetitions: 0,
+          nextReviewAt: now,
+          lastReviewed: now,
+        }),
+        "word-to-pair": expect.objectContaining({
+          status: "mastered",
+          correctCount: 8,
+          incorrectCount: 1,
+          interval: 20,
+          repetitions: 6,
+        }),
+      }),
+    });
+    expect(reviewAddMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        correctCount: 4,
-        incorrectCount: 3,
-        status: "new",
-        interval: 0,
-        repetitions: 0,
-        nextReviewAt: now,
-        lastReviewed: now,
+        mode: "pair-to-word",
+        correct: false,
+        source: "reveal",
       }),
     );
+  });
+
+  it("leaves Pair → Word progress untouched when reviewing Word → Pair", async () => {
+    pairGetMock.mockResolvedValue(
+      memoPair({
+        progress: {
+          "pair-to-word": progress({
+            status: "reviewing",
+            correctCount: 4,
+            incorrectCount: 2,
+            interval: 12,
+            repetitions: 4,
+          }),
+          "word-to-pair": progress(),
+        },
+      }),
+    );
+    const now = Date.UTC(2026, 0, 3);
+
+    await recordMemoReview("AB", "word-to-pair", true, "typed", now);
+
+    expect(pairUpdateMock).toHaveBeenCalledWith("AB", {
+      progress: expect.objectContaining({
+        "pair-to-word": expect.objectContaining({
+          status: "reviewing",
+          correctCount: 4,
+          incorrectCount: 2,
+          interval: 12,
+          repetitions: 4,
+        }),
+        "word-to-pair": expect.objectContaining({
+          status: "learning",
+          correctCount: 1,
+          incorrectCount: 0,
+          repetitions: 1,
+        }),
+      }),
+    });
     expect(reviewAddMock).toHaveBeenCalledWith(
-      expect.objectContaining({ correct: false, source: "reveal" }),
+      expect.objectContaining({ mode: "word-to-pair" }),
     );
   });
 
   it("rejects when the pair no longer exists", async () => {
     pairGetMock.mockResolvedValue(undefined);
 
-    await expect(recordMemoReview("AB", true, "typed")).rejects.toThrow(
-      "Memo pair not found.",
-    );
+    await expect(
+      recordMemoReview("AB", "pair-to-word", true, "typed"),
+    ).rejects.toThrow("Memo pair not found.");
     expect(pairUpdateMock).not.toHaveBeenCalled();
     expect(reviewAddMock).not.toHaveBeenCalled();
   });

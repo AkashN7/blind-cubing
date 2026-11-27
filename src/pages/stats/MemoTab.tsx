@@ -7,12 +7,18 @@ import {
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { FilterBuilder } from "@/components/FilterBuilder";
+import type { MemoTrainingMode } from "@/db/database";
 import {
   STATS_MEMO_FILTERS,
   type ActiveFilter,
 } from "@/lib/filters/filter-definitions";
 import type { ReviewStatus } from "@/lib/algorithms/spaced-repetition";
+import {
+  MEMO_TRAINING_MODE_LABELS,
+  isMemoTrainingMode,
+} from "@/lib/memo/memo-progress";
 import {
   buildMemoActivity,
   buildMemoCoverage,
@@ -77,18 +83,25 @@ export function MemoTab({
   const cornerBuffer = useSettingsStore((state) => state.cornerBuffer);
   const edgeBuffer = useSettingsStore((state) => state.edgeBuffer);
   const [filters, setFilters] = useState<ActiveFilter[]>([]);
+  const [mode, setMode] = useState<MemoTrainingMode>("pair-to-word");
 
-  const snapshot = summarizeMemoSnapshot(data.memoPairs, now);
-  const reviewSummary = summarizeMemoReviews(data.memoReviews, range, now);
-  const statusRows = buildMemoStatusBreakdown(data.memoPairs);
-  const activity = buildMemoActivity(data.memoReviews, range, now);
-  const due = buildMemoDueForecast(data.memoPairs, now);
+  const snapshot = summarizeMemoSnapshot(data.memoPairs, now, mode);
+  const reviewSummary = summarizeMemoReviews(
+    data.memoReviews,
+    range,
+    now,
+    mode,
+  );
+  const statusRows = buildMemoStatusBreakdown(data.memoPairs, mode);
+  const activity = buildMemoActivity(data.memoReviews, range, now, mode);
+  const due = buildMemoDueForecast(data.memoPairs, now, 14, mode);
   const coverage = buildMemoCoverage(
     data.memoPairs,
     cornerBuffer,
     edgeBuffer,
+    mode,
   );
-  const mostMissed = buildMemoMostMissed(data.memoPairs, 8);
+  const mostMissed = buildMemoMostMissed(data.memoPairs, 8, mode);
   const pairRows = buildMemoPairRows(
     data.memoPairs,
     data.memoReviews,
@@ -96,6 +109,7 @@ export function MemoTab({
     cornerBuffer,
     edgeBuffer,
     now,
+    mode,
   );
   const filteredRows = filterMemoPairRows(pairRows, filters);
 
@@ -185,19 +199,53 @@ export function MemoTab({
     [],
   );
 
-  if (data.memoPairs.length === 0) {
+  const directionTabs = (
+    <Tabs
+      value={mode}
+      onValueChange={(value) => {
+        if (isMemoTrainingMode(value)) setMode(value);
+      }}
+    >
+      <TabsList aria-label="Memo statistics direction">
+        <TabsTrigger value="pair-to-word">
+          {MEMO_TRAINING_MODE_LABELS["pair-to-word"]}
+        </TabsTrigger>
+        <TabsTrigger value="word-to-pair">
+          {MEMO_TRAINING_MODE_LABELS["word-to-pair"]}
+        </TabsTrigger>
+      </TabsList>
+    </Tabs>
+  );
+
+  if (snapshot.total === 0) {
+    const hasPairs = data.memoPairs.length > 0;
     return (
-      <ChartCard
-        title="No memo pairs yet"
-        description="Create memo pairs before collecting review analytics."
-      >
-        <EmptyChart message="Memo pair statistics will appear here." icon={Brain} />
-      </ChartCard>
+      <div className="space-y-5">
+        {directionTabs}
+        <ChartCard
+          title={hasPairs ? "No trainable pairs in this direction" : "No memo pairs yet"}
+          description={
+            hasPairs
+              ? "Add memo words in the memo manager to train Word → Pair."
+              : "Create memo pairs before collecting review analytics."
+          }
+        >
+          <EmptyChart
+            message={
+              hasPairs
+                ? "This direction has no pairs with memo words yet."
+                : "Memo pair statistics will appear here."
+            }
+            icon={Brain}
+          />
+        </ChartCard>
+      </div>
     );
   }
 
   return (
     <div className="space-y-5">
+      {directionTabs}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <MetricCard
           label="Due now"
@@ -352,7 +400,7 @@ export function MemoTab({
       <div className="space-y-3">
         <SectionHeading
           title="Pair performance"
-          description="Review counts, accuracy, and scheduled review status."
+          description={`${MEMO_TRAINING_MODE_LABELS[mode]} review counts, accuracy, and scheduled review status.`}
         />
 
         <StatsDataTable

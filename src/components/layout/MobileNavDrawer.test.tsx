@@ -21,6 +21,7 @@ describe("MobileNavDrawer", () => {
 
     expect(screen.getByRole("dialog", { name: "Navigation" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Home" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Cubie trainer" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Scramble trainer" })).toBeTruthy();
 
     const memoButton = screen.getByRole("button", { name: "Memo" });

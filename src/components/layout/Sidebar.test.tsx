@@ -8,6 +8,7 @@ import { useSettingsStore } from "@/stores/settings-store";
 const TOP_LEVEL_LINKS = [
   "Home",
   "Learn",
+  "Cubie trainer",
   "Scramble trainer",
   "Timer",
   "Statistics",

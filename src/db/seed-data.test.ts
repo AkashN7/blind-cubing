@@ -57,6 +57,10 @@ describe("seed data", () => {
     expect(pairs.every((pair) => pair.id[0] !== pair.id[1])).toBe(true);
     expect(pairs.some((pair) => pair.id === "AA")).toBe(false);
     expect(pairs.some((pair) => pair.id === "AB")).toBe(true);
+    expect(pairs[0].progress).toMatchObject({
+      "pair-to-word": { status: "new", correctCount: 0, incorrectCount: 0 },
+      "word-to-pair": { status: "new", correctCount: 0, incorrectCount: 0 },
+    });
   });
 
   it("creates algorithm entries across method and piece variants", () => {
@@ -108,6 +112,7 @@ describe("ensureSeedData", () => {
     await ensureSeedData();
     await db.memoReviews.add({
       pairId: "AB",
+      mode: "pair-to-word",
       timestamp: 10,
       correct: true,
       source: "typed",

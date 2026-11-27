@@ -60,6 +60,23 @@ describe("calculateSm2Review", () => {
       expect(result.nextReviewAt).toBe(now + 30 * 24 * 60 * 60_000);
     });
 
+    it("reaches mastered when at max interval and user answers correctly", () => {
+      const now = Date.UTC(2026, 0, 1);
+      const result = calculateMemoReview(30, 2.5, 10, 4, now);
+
+      expect(result.nextInterval).toBe(30);
+      expect(result.nextReviewAt).toBe(now + 30 * 24 * 60 * 60_000);
+      expect(result.nextStatus).toBe("mastered");
+    });
+
+    it("stays reviewing when at max interval but quality is poor", () => {
+      const now = Date.UTC(2026, 0, 1);
+      const result = calculateMemoReview(30, 2.5, 10, 2, now);
+
+      expect(result.nextInterval).toBe(0);
+      expect(result.nextStatus).toBe("new");
+    });
+
     it("formats short-term due times clearly", () => {
       const now = Date.UTC(2026, 0, 1);
 

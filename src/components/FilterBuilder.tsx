@@ -27,6 +27,7 @@ interface FilterBuilderProps {
   value: ActiveFilter[];
   onChange: (filters: ActiveFilter[]) => void;
   placeholder?: string;
+  className?: string;
 }
 
 export function FilterBuilder({
@@ -34,6 +35,7 @@ export function FilterBuilder({
   value,
   onChange,
   placeholder = "Add filter",
+  className,
 }: FilterBuilderProps) {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -44,6 +46,11 @@ export function FilterBuilder({
       !value.some((v) => v.key === f.key)
     );
   }, [availableFilters, searchQuery, value]);
+
+  const hasTextFilter = value.some((filter) => {
+    const type = getFilterDefinition(filter.key)?.type;
+    return type === "text" || type === "single-letter";
+  });
 
   const addFilter = (filter: FilterDefinition) => {
     const newFilter: ActiveFilter = {
@@ -64,7 +71,7 @@ export function FilterBuilder({
   };
 
   return (
-    <div className="w-full">
+    <div className={cn("w-full", className)}>
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogTrigger asChild>
           <Button
@@ -162,7 +169,6 @@ export function FilterBuilder({
                     onChange={(e) => updateFilterValue(index, e.target.value)}
                     placeholder={def?.placeholder}
                     className="w-32 h-6 text-xs"
-                    maxLength={def?.type === 'single-letter' ? 1 : undefined}
                   />
                 )}
                 <Button
@@ -179,6 +185,12 @@ export function FilterBuilder({
             );
           })}
         </div>
+      )}
+
+      {hasTextFilter && (
+        <p className="mt-1 text-[11px] text-muted-foreground">
+          Separate values with commas to match any.
+        </p>
       )}
     </div>
   );

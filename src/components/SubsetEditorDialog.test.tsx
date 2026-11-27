@@ -103,6 +103,22 @@ describe("SubsetEditorDialog", () => {
     expect(screen.queryByText("AB")).toBeNull();
   });
 
+  it("matches any comma-separated algorithm target", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+
+    await user.click(screen.getByRole("button", { name: "Add filter" }));
+    await user.type(screen.getByPlaceholderText("Search filters..."), "target");
+    await user.click(screen.getByRole("button", { name: /^Target$/ }));
+    await user.type(screen.getByPlaceholderText("e.g. AB"), "AA, AD");
+
+    expect(await screen.findByText("0 selected · 2 shown")).toBeTruthy();
+    expect(screen.getByText("AA")).toBeTruthy();
+    expect(screen.getByText("AD")).toBeTruthy();
+    expect(screen.queryByText("AB")).toBeNull();
+    expect(screen.queryByText("AC")).toBeNull();
+  });
+
   it("limits visible rows to the starting subset without preselecting them", async () => {
     const user = userEvent.setup();
     renderDialog();

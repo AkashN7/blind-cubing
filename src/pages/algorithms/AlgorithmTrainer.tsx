@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Eye,
+  LoaderCircle,
   Undo2,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -72,6 +73,7 @@ const SESSION_GRID =
 
 interface LastResult {
   target: string;
+  algorithm: string;
   timeMs: number;
   isNewBest: boolean;
   hintUsed: boolean;
@@ -82,6 +84,7 @@ export function AlgorithmTrainer() {
   const algorithmList = useMemo(() => algorithms ?? [], [algorithms]);
   const {
     subsets,
+    loaded: subsetsLoaded,
   } = useResolvedAlgorithmSubsets(algorithmList);
   const flashcardOrder = useSettingsStore((state) => state.flashcardOrder);
   const timerHoldDurationMs = useSettingsStore((state) => state.timerHoldDurationMs);
@@ -104,19 +107,39 @@ export function AlgorithmTrainer() {
   const [detailsOpen, setDetailsOpen] = useState(false);
 
   const sessionPromiseRef = useRef<Promise<string> | null>(null);
-  const holdTimeoutRef = useRef<number | null>(null);
   const holdStartedAtRef = useRef<number | null>(null);
   const runStartedAtRef = useRef<number | null>(null);
   const recordedCardRef = useRef<string | null>(null);
+  const spaceDownRef = useRef(false);
 
   const activeSubset = subsets.find((subset) => subset.id === activeSubsetId);
 
+  // A selected custom subset may not be available until the subsets query
+  // resolves. Wait for it before filtering or initializing a flashcard, so the
+  // first card cannot come from outside the eventual subset.
+  const activeSubsetReady =
+    activeSubsetId === null ||
+    activeSubset !== undefined ||
+    subsetsLoaded;
+  const isLoading = algorithms === undefined || !activeSubsetReady;
+
+  useEffect(() => {
+    if (
+      activeSubsetId &&
+      subsetsLoaded &&
+      !subsets.some((subset) => subset.id === activeSubsetId)
+    ) {
+      setActiveSubsetId(null);
+    }
+  }, [activeSubsetId, setActiveSubsetId, subsets, subsetsLoaded]);
+
   const filteredAlgorithms = useMemo(() => {
+    if (!activeSubsetReady) return [];
     const subsetIds = activeSubset ? new Set(activeSubset.items) : null;
     return algorithmList.filter(
       (algorithm) => !subsetIds || subsetIds.has(algorithm.id),
     );
-  }, [activeSubset, algorithmList]);
+  }, [activeSubset, activeSubsetReady, algorithmList]);
 
   const {
     currentItem: activeAlgorithm,
@@ -144,7 +167,8 @@ export function AlgorithmTrainer() {
 
   useEffect(() => {
     setRevealedCount(0);
-    setLastResult(null);
+    // Keep the last result visible after the trainer advances to the next
+    // card. It is cleared when the next timed attempt begins.
     recordedCardRef.current = null;
   }, [activeAlgorithm?.id]);
 
@@ -180,14 +204,56 @@ export function AlgorithmTrainer() {
     return () => window.cancelAnimationFrame(rafId);
   }, [phase]);
 
-  useEffect(
-    () => () => {
-      if (holdTimeoutRef.current !== null) {
-        window.clearTimeout(holdTimeoutRef.current);
+  useEffect(() => {
+    if (phase !== "holding") return;
+
+    const startedAt = holdStartedAtRef.current;
+    if (startedAt === null) return;
+
+    let rafId = 0;
+    let timeoutId = 0;
+    let armed = false;
+
+    // Derive arming from the elapsed hold time on every frame, with a timeout
+    // fallback for browsers that throttle animation frames. This avoids a
+    // missed or delayed one-shot timeout leaving the release prompt stuck.
+    const armWhenReady = () => {
+      if (
+        armed ||
+        phaseRef.current !== "holding" ||
+        holdStartedAtRef.current !== startedAt
+      ) {
+        return true;
       }
-    },
-    [],
-  );
+
+      if (performance.now() - startedAt >= timerHoldDurationMs) {
+        armed = true;
+        setHoldArmed(true);
+        return true;
+      }
+
+      return false;
+    };
+
+    if (!armWhenReady()) {
+      const tick = () => {
+        if (!armWhenReady()) {
+          rafId = window.requestAnimationFrame(tick);
+        }
+      };
+
+      rafId = window.requestAnimationFrame(tick);
+      timeoutId = window.setTimeout(
+        armWhenReady,
+        Math.max(0, timerHoldDurationMs - (performance.now() - startedAt)),
+      );
+    }
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(timeoutId);
+    };
+  }, [phase, timerHoldDurationMs]);
 
   const sessionSolves = useSessionSolves(sessionId);
   const sessionAttempts = useMemo(() => sessionSolves ?? [], [sessionSolves]);
@@ -218,25 +284,19 @@ export function AlgorithmTrainer() {
   );
 
   const cancelHold = useCallback(() => {
-    if (holdTimeoutRef.current !== null) {
-      window.clearTimeout(holdTimeoutRef.current);
-      holdTimeoutRef.current = null;
-    }
+    holdStartedAtRef.current = null;
     setHoldArmed(false);
     setPhase("idle");
     phaseRef.current = "idle";
   }, []);
 
   const beginHold = useCallback(() => {
-    cancelHold();
+    holdStartedAtRef.current = performance.now();
     setLastResult(null);
+    setHoldArmed(false);
     setPhase("holding");
     phaseRef.current = "holding";
-    holdTimeoutRef.current = window.setTimeout(() => {
-      holdTimeoutRef.current = null;
-      setHoldArmed(true);
-    }, timerHoldDurationMs);
-  }, [cancelHold, timerHoldDurationMs]);
+  }, []);
 
   const startRunning = useCallback(() => {
     runStartedAtRef.current = performance.now();
@@ -260,6 +320,17 @@ export function AlgorithmTrainer() {
       const wasRevealed = recordedCardRef.current === currentAlgorithm.id;
       const algorithmId = currentAlgorithm.id;
       const target = currentAlgorithm.target;
+      const algorithm = currentAlgorithm.algorithm;
+
+      // Show the finished time immediately, like the timer page, and keep it
+      // visible until the next timed attempt starts.
+      setLastResult({
+        target,
+        algorithm,
+        timeMs: elapsedMs,
+        isNewBest: false,
+        hintUsed: wasRevealed,
+      });
 
       // Capture values before any state changes
       const sessionPromise = ensureSessionId();
@@ -269,6 +340,7 @@ export function AlgorithmTrainer() {
           recordHintedAttempt(algorithmId, session, elapsedMs).then(() => {
             setLastResult({
               target,
+              algorithm,
               timeMs: elapsedMs,
               isNewBest: false,
               hintUsed: true,
@@ -279,6 +351,7 @@ export function AlgorithmTrainer() {
           recordAlgorithmAttempt(algorithmId, session, elapsedMs).then((outcome) => {
             setLastResult({
               target,
+              algorithm,
               timeMs: elapsedMs,
               isNewBest: outcome?.isNewBest ?? false,
               hintUsed: false,
@@ -383,19 +456,59 @@ export function AlgorithmTrainer() {
   hideLastMoveRef.current = hideLastMove;
 
   useEffect(() => {
-    const isBlockedTarget = (target: EventTarget | null) =>
+    // Space is reserved for the timer on this page, including when a trainer
+    // button has focus (which would otherwise scroll or activate the button).
+    // Typing controls and open dialogs/menus keep their normal behavior.
+    const isFormOrOverlayTarget = (target: EventTarget | null) =>
       target instanceof HTMLElement
       && (
         target.isContentEditable
-        || ["INPUT", "TEXTAREA", "SELECT", "BUTTON"].includes(target.tagName)
-        || target.closest('[role="dialog"]') !== null
+        || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)
+        || target.closest(
+          '[role="dialog"], [role="listbox"], [role="menu"], [data-radix-popper-content-wrapper]',
+        ) !== null
       );
+
+    const isBlockedShortcutTarget = (target: EventTarget | null) =>
+      isFormOrOverlayTarget(target)
+      || (target instanceof HTMLElement && target.tagName === "BUTTON");
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.ctrlKey || event.metaKey) return;
 
+      if (event.code === "Space" && !event.altKey) {
+        if (isFormOrOverlayTarget(event.target)) return;
+        event.preventDefault();
+
+        const currentAlgorithm = activeAlgorithmRef.current;
+        if (!currentAlgorithm) return;
+
+        // If the initial keydown happened before this page was listening,
+        // auto-repeat may be the first Space event we observe. Start the hold
+        // from the first event we see, but never treat repeats from an
+        // already-observed press as a new hold.
+        if (event.repeat && spaceDownRef.current) return;
+        spaceDownRef.current = true;
+
+        if (phaseRef.current === "running") {
+          if (event.repeat) return;
+          const elapsed = performance.now() - (runStartedAtRef.current ?? performance.now());
+          runStartedAtRef.current = null;
+          setPhase("idle");
+          phaseRef.current = "idle";
+          setDisplayMs(elapsed);
+          finishRunRef.current(elapsed);
+          return;
+        }
+
+        if (phaseRef.current === "holding") return;
+
+        beginHoldRef.current();
+        return;
+      }
+
       if (event.altKey) {
-        if (isBlockedTarget(event.target)) return;
+        if (isBlockedShortcutTarget(event.target)) return;
         if (event.key === "ArrowLeft") {
           event.preventDefault();
           if (canGoPreviousRef.current) stepCardRef.current(-1);
@@ -407,30 +520,8 @@ export function AlgorithmTrainer() {
       }
 
       if (event.repeat) return;
-      if (isBlockedTarget(event.target)) return;
+      if (isBlockedShortcutTarget(event.target)) return;
       if (event.key === "Shift") return;
-
-      if (event.code === "Space") {
-        event.preventDefault();
-        const currentAlgorithm = activeAlgorithmRef.current;
-        if (!currentAlgorithm) return;
-
-        if (phaseRef.current === "running") {
-          const elapsed = performance.now() - (runStartedAtRef.current ?? performance.now());
-          runStartedAtRef.current = null;
-          setPhase("idle");
-          phaseRef.current = "idle";
-          setDisplayMs(0);
-          finishRunRef.current(elapsed);
-          return;
-        }
-
-        if (phaseRef.current === "holding") return;
-
-        holdStartedAtRef.current = performance.now();
-        beginHoldRef.current();
-        return;
-      }
 
       if (event.key === "Escape") {
         event.preventDefault();
@@ -462,19 +553,17 @@ export function AlgorithmTrainer() {
     };
 
     const handleKeyUp = (event: KeyboardEvent) => {
-      if (event.code !== "Space" || isBlockedTarget(event.target)) return;
+      if (event.code !== "Space") return;
+      spaceDownRef.current = false;
+      if (isFormOrOverlayTarget(event.target)) return;
       event.preventDefault();
       if (phaseRef.current !== "holding") return;
 
       const holdElapsed = performance.now() - (holdStartedAtRef.current ?? performance.now());
-      holdStartedAtRef.current = null;
       cancelHoldRef.current();
 
       if (holdElapsed >= timerHoldDurationMs) {
         startRunningRef.current();
-      } else {
-        setPhase("idle");
-        phaseRef.current = "idle";
       }
     };
 
@@ -495,6 +584,26 @@ export function AlgorithmTrainer() {
   );
 
   if (!activeAlgorithm) {
+    if (isLoading) {
+      return (
+        <div className="mx-auto w-full max-w-xl space-y-4">
+          <div className="space-y-2">
+            <Button variant="ghost" size="sm" asChild className="-ml-2">
+              <Link to="/algorithms">
+                <ArrowLeft className="size-4" />
+                Back to algorithm manager
+              </Link>
+            </Button>
+            <h1 className="text-2xl font-semibold tracking-tight">Algorithm trainer</h1>
+          </div>
+          <div className="flex min-h-[200px] flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
+            <LoaderCircle className="size-5 animate-spin" />
+            Loading algorithms…
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="mx-auto w-full max-w-xl space-y-4">
         <div className="space-y-2">
@@ -657,8 +766,10 @@ export function AlgorithmTrainer() {
             </div>
 
             <div
+              role="group"
+              aria-label="Algorithm timer"
               className={cn(
-                "flex h-40 flex-col items-center justify-center rounded-xl border bg-card p-4 text-center transition-colors",
+                "flex h-52 flex-col items-center justify-center gap-1 rounded-xl border bg-card p-3 text-center transition-colors",
                 TIMER_STATE_SURFACE_CLASS[timerState],
               )}
             >
@@ -677,13 +788,16 @@ export function AlgorithmTrainer() {
               </div>
               <div
                 className={cn(
-                  "mt-1 font-mono text-5xl tabular-nums tracking-tight md:text-6xl",
+                  "font-mono text-5xl leading-none tabular-nums tracking-tight md:text-6xl",
                   phase === "idle" && !lastResult && "text-muted-foreground",
                 )}
               >
                 {timerDisplay}
               </div>
-              <div className="mt-1 flex min-h-5 flex-wrap items-center justify-center gap-1.5">
+              <div
+                data-testid="timer-result-badges"
+                className="flex min-h-6 flex-wrap items-center justify-center gap-1.5"
+              >
                 {lastResult && (
                   <>
                     {lastResult.isNewBest && (
@@ -696,13 +810,33 @@ export function AlgorithmTrainer() {
                         Hint used
                       </span>
                     )}
+                  </>
+                )}
+              </div>
+              <div
+                data-testid="timer-result"
+                className="flex min-h-4 max-w-full flex-wrap items-center justify-center gap-x-2 gap-y-0.5"
+              >
+                {lastResult && (
+                  <>
                     <span className="text-xs uppercase tracking-wide text-muted-foreground">
                       {lastResult.target}
+                    </span>
+                    <span
+                      className="min-w-0 break-words font-mono text-xs"
+                      title={lastResult.algorithm}
+                    >
+                      {lastResult.algorithm}
                     </span>
                   </>
                 )}
               </div>
-              <p className="mt-1 text-xs text-muted-foreground">{phaseHint}</p>
+              <p
+                className="w-full truncate text-xs text-muted-foreground"
+                title={phaseHint}
+              >
+                {phaseHint}
+              </p>
             </div>
             {revealedCount > 0 && (
               <div className="rounded-lg border bg-background p-4">

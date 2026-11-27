@@ -22,6 +22,11 @@ const FEATURES = [
     body: "Verify custom algorithms for any buffer, including bracket-less commutators.",
   },
   {
+    to: "/cubie-trainer",
+    title: "Cubie trainer",
+    body: "Identify the Speffz letter of a marked sticker on one edge or corner, from any angle.",
+  },
+  {
     to: "/scramble-trainer",
     title: "Scramble trainer",
     body: "Trace a scramble, check edges, corners, flips, and twists separately, or reveal the full memo.",
@@ -77,7 +82,8 @@ export function HomePage() {
         <h1 className="text-3xl font-semibold tracking-tight">BlindCubing</h1>
         <p className="max-w-2xl text-muted-foreground">
           Local-first training for blindfolded 3x3. Practice memo words,
-          algorithms, scramble verification, and timed solves.
+          cubie recognition, algorithms, scramble verification, and timed
+          solves.
         </p>
       </div>
 

@@ -13,6 +13,7 @@ import { Link } from "react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { SubsetEditorDialog } from "@/components/SubsetEditorDialog";
+import { ExternalAlternativesLink } from "@/components/ExternalAlternativesLink";
 import { AlgorithmCreateDialog } from "@/components/AlgorithmCreateDialog";
 import { AlgorithmCsvImportDialog } from "@/components/AlgorithmCsvImportDialog";
 import { AlgorithmHistoryDialog } from "@/components/AlgorithmHistoryDialog";
@@ -31,6 +32,7 @@ import {
   type StoredAlgorithmVerification,
 } from "@/lib/algorithms/algorithm-verification";
 import { filterAlgorithms } from "@/lib/training/filters";
+import { buildBlddbUrl } from "@/lib/cube/community-links";
 import { formatDuration } from "@/lib/timer/solve-stats";
 import { useTrainerStore } from "@/stores/trainer-store";
 import { resetReviewState } from "@/lib/algorithms/spaced-repetition";
@@ -508,22 +510,14 @@ export function AlgorithmManager() {
             </div>
           </div>
 
-          <FilterBuilder
-            availableFilters={algorithmFilters}
-            value={filters}
-            onChange={setFilters}
-            placeholder="Add filter"
-          />
-
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setAlgorithmCreateOpen(true)}
-            >
-              <Plus className="size-4" />
-              Add algorithm
-            </Button>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <FilterBuilder
+              availableFilters={algorithmFilters}
+              value={filters}
+              onChange={setFilters}
+              placeholder="Add filter"
+              className="w-auto"
+            />
             <div className="flex flex-wrap gap-2">
               <Button
                 type="button"
@@ -540,6 +534,14 @@ export function AlgorithmManager() {
                 {verifyingAll
                   ? "Verifying…"
                   : `Verify all (${verifiableAlgorithms.length})`}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setAlgorithmCreateOpen(true)}
+              >
+                <Plus className="size-4" />
+                Add algorithm
               </Button>
               <Button type="button" variant="outline" onClick={() => setCsvDialogOpen(true)}>
                 Import / Export CSV
@@ -563,9 +565,29 @@ export function AlgorithmManager() {
                   </tr>
                 </thead>
                 <tbody>
-                  {visibleAlgorithms.map((algorithm) => (
+                  {visibleAlgorithms.map((algorithm) => {
+                    const blddbUrl =
+                      algorithm.method === "3style"
+                        ? buildBlddbUrl(
+                            algorithm.pieceType,
+                            algorithm.buffer,
+                            algorithm.target,
+                          )
+                        : null;
+                    return (
                     <tr key={algorithm.id} className="border-t">
-                      <td className="whitespace-nowrap px-3 py-2 align-middle font-mono text-base font-semibold">{algorithm.target}</td>
+                      <td className="whitespace-nowrap px-3 py-2 align-middle font-mono text-base font-semibold">
+                        {blddbUrl ? (
+                          <ExternalAlternativesLink
+                            href={blddbUrl}
+                            label={algorithm.target}
+                            source="BLDDB"
+                            description="Find alternative algorithms"
+                          />
+                        ) : (
+                          algorithm.target
+                        )}
+                      </td>
                       <td className="px-3 py-2 align-middle">
                         <EditableTableInput
                           value={algorithm.algorithm}
@@ -632,7 +654,8 @@ export function AlgorithmManager() {
                         </div>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
           </div>

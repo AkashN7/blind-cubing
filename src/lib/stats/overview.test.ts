@@ -22,6 +22,7 @@ function review(id: number, timestamp: number): MemoReviewEvent {
   return {
     id,
     pairId: "AB",
+    mode: "pair-to-word",
     timestamp,
     correct: true,
     source: "typed",

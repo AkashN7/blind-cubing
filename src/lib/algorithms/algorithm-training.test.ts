@@ -3,6 +3,7 @@ import {
   applyHintReview,
   createAlgorithmSession,
   deleteAlgorithmSolve,
+  deleteAllAlgorithmSolves,
   getOrCreateAlgorithmSession,
   recordAlgorithmAttempt,
   recordHintedAttempt,
@@ -15,6 +16,7 @@ const {
   solvesAdd,
   solvesGet,
   solvesDelete,
+  solvesWhereDelete,
   solvesWhereToArray,
   sessionsAdd,
   sessionsCount,
@@ -28,6 +30,7 @@ const {
   solvesAdd: vi.fn(),
   solvesGet: vi.fn(),
   solvesDelete: vi.fn(),
+  solvesWhereDelete: vi.fn(),
   solvesWhereToArray: vi.fn(),
   sessionsAdd: vi.fn(),
   sessionsCount: vi.fn(),
@@ -47,7 +50,12 @@ vi.mock("@/db/database", () => ({
       add: solvesAdd,
       get: solvesGet,
       delete: solvesDelete,
-      where: () => ({ equals: () => ({ toArray: solvesWhereToArray }) }),
+      where: () => ({
+        equals: () => ({
+          delete: solvesWhereDelete,
+          toArray: solvesWhereToArray,
+        }),
+      }),
     },
     sessions: {
       add: sessionsAdd,
@@ -287,6 +295,39 @@ describe("algorithm-training", () => {
 
     await deleteAlgorithmSolve(9);
 
+    expect(updated).not.toHaveProperty("bestTimeMs");
+    expect(updated).not.toHaveProperty("lastTimeMs");
+  });
+
+  it("clears stored statistics and resets learning when all attempts are deleted", async () => {
+    const updated: Record<string, unknown> = {
+      ...baseAlgorithm,
+      status: "reviewing",
+      lastReviewed: 100,
+      nextReviewAt: 200,
+      interval: 30,
+      easeFactor: 2.7,
+      repetitions: 8,
+      bestTimeMs: 1000,
+      lastTimeMs: 1200,
+    };
+    algorithmModify.mockImplementation(
+      (callback: (algorithm: Record<string, unknown>) => void) =>
+        callback(updated),
+    );
+
+    await deleteAllAlgorithmSolves(baseAlgorithm.id);
+
+    expect(solvesWhereDelete).toHaveBeenCalledTimes(1);
+    expect(algorithmModify).toHaveBeenCalledTimes(1);
+    expect(updated).toMatchObject({
+      status: "new",
+      interval: 0,
+      easeFactor: 2.5,
+      repetitions: 0,
+    });
+    expect(updated).not.toHaveProperty("lastReviewed");
+    expect(updated).not.toHaveProperty("nextReviewAt");
     expect(updated).not.toHaveProperty("bestTimeMs");
     expect(updated).not.toHaveProperty("lastTimeMs");
   });

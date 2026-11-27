@@ -1,8 +1,12 @@
-import { db, type MemoReviewSource } from "@/db/database";
+import { db, type MemoReviewSource, type MemoTrainingMode } from "@/db/database";
 import {
   calculateMemoReview,
   type ReviewSummary,
 } from "@/lib/algorithms/spaced-repetition";
+import {
+  resolveMemoProgress,
+  withMemoProgress,
+} from "@/lib/memo/memo-progress";
 
 export interface MemoReviewOutcome {
   review: ReviewSummary;
@@ -12,6 +16,7 @@ export interface MemoReviewOutcome {
 
 export async function recordMemoReview(
   pairId: string,
+  mode: MemoTrainingMode,
   correct: boolean,
   source: MemoReviewSource,
   now = Date.now(),
@@ -22,28 +27,34 @@ export async function recordMemoReview(
       throw new Error("Memo pair not found.");
     }
 
+    const progress = resolveMemoProgress(pair, mode);
     const review = calculateMemoReview(
-      pair.interval ?? 0,
-      pair.easeFactor ?? 2.5,
-      pair.repetitions ?? 0,
+      progress.interval,
+      progress.easeFactor,
+      progress.repetitions,
       correct ? 5 : 2,
       now,
     );
-    const correctCount = (pair.correctCount ?? 0) + (correct ? 1 : 0);
-    const incorrectCount = (pair.incorrectCount ?? 0) + (correct ? 0 : 1);
-
-    await db.memoPairs.update(pairId, {
-      correctCount,
-      incorrectCount,
+    const correctCount = progress.correctCount + (correct ? 1 : 0);
+    const incorrectCount = progress.incorrectCount + (correct ? 0 : 1);
+    const nextProgress = {
+      ...progress,
       status: review.nextStatus,
       interval: review.nextInterval,
       easeFactor: review.easeFactor,
       repetitions: review.repetitions,
       nextReviewAt: review.nextReviewAt,
       lastReviewed: now,
+      correctCount,
+      incorrectCount,
+    };
+
+    await db.memoPairs.update(pairId, {
+      progress: withMemoProgress(pair, mode, nextProgress),
     });
     await db.memoReviews.add({
       pairId,
+      mode,
       timestamp: now,
       correct,
       source,
