@@ -7,6 +7,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import { ScrambleCubeNetPanel } from "@/components/cube/ScrambleCubeNetPanel";
 import { Button } from "@/components/ui/button";
 import {
@@ -25,6 +26,10 @@ import {
 import { Label } from "@/components/ui/label";
 
 import { METHOD_LABELS } from "@/lib/algorithms/method-labels";
+import {
+  extractScrambleErrorTypes,
+  recordScrambleAttempt,
+} from "@/lib/cube/scramble-attempts";
 import {
   buildExpectedLettersFromScramble,
   formatCornerTwists,
@@ -62,6 +67,8 @@ export function ScrambleTrainer() {
   const cornersRef = useRef<HTMLInputElement>(null);
   const flipsRef = useRef<HTMLInputElement>(null);
   const twistsRef = useRef<HTMLInputElement>(null);
+  const scrambleShownAtRef = useRef<number>(performance.now());
+  const lastRecordedSignatureRef = useRef<string | null>(null);
 
   const supported = method === "3style";
 
@@ -78,6 +85,12 @@ export function ScrambleTrainer() {
       cancelled = true;
     };
   }, [refreshToken]);
+
+  // Reset the scramble attempt timer whenever the scramble changes
+  useEffect(() => {
+    scrambleShownAtRef.current = performance.now();
+    lastRecordedSignatureRef.current = null;
+  }, [scramble]);
 
   // Target building
   useEffect(() => {
@@ -129,19 +142,79 @@ export function ScrambleTrainer() {
   const verifyMemo = useCallback(() => {
     if (!supported || !targetInfo) return;
 
-    setResult(
-      verifyMemoTarget(
-        {
-          edges: edgesInput,
-          corners: cornersInput,
-          edgeFlips: edgeFlipsInput,
-          cornerTwists: cornerTwistsInput,
-        },
-        method,
-        targetInfo,
-      ),
+    const verification = verifyMemoTarget(
+      {
+        edges: edgesInput,
+        corners: cornersInput,
+        edgeFlips: edgeFlipsInput,
+        cornerTwists: cornerTwistsInput,
+      },
+      method,
+      targetInfo,
     );
-  }, [supported, targetInfo, edgesInput, cornersInput, edgeFlipsInput, cornerTwistsInput, method]);
+    setResult(verification);
+
+    const signature = JSON.stringify([
+      scramble,
+      method,
+      cornerBuffer,
+      edgeBuffer,
+      parityEdgeSwap,
+      edgesInput,
+      cornersInput,
+      edgeFlipsInput,
+      cornerTwistsInput,
+    ]);
+    if (lastRecordedSignatureRef.current === signature) return;
+    lastRecordedSignatureRef.current = signature;
+
+    const errorTypes = extractScrambleErrorTypes(verification, targetInfo);
+    try {
+      const saved = recordScrambleAttempt({
+        timestamp: Date.now(),
+        scramble,
+        method,
+        buffers: {
+          corner: cornerBuffer,
+          edge: edgeBuffer,
+          parityEdgeSwap,
+        },
+        edgesInput,
+        cornersInput,
+        flipsInput: edgeFlipsInput,
+        twistsInput: cornerTwistsInput,
+        result: {
+          edges: verification.sections.edges.valid,
+          corners: verification.sections.corners.valid,
+          flips: verification.sections.edgeFlips.valid,
+          twists: verification.sections.cornerTwists.valid,
+          parity: verification.sections.edges.valid,
+        },
+        valid: verification.valid,
+        errorTypes,
+        elapsedMs: Math.round(performance.now() - scrambleShownAtRef.current),
+        solutionShown: showSolution,
+      });
+      void Promise.resolve(saved).catch(() => {
+        toast.error("Could not record this scramble attempt.");
+      });
+    } catch {
+      toast.error("Could not record this scramble attempt.");
+    }
+  }, [
+    supported,
+    targetInfo,
+    edgesInput,
+    cornersInput,
+    edgeFlipsInput,
+    cornerTwistsInput,
+    method,
+    scramble,
+    cornerBuffer,
+    edgeBuffer,
+    parityEdgeSwap,
+    showSolution,
+  ]);
 
   const updateInput =
     (setter: (value: string) => void) => (value: string) => {

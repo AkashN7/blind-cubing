@@ -15,7 +15,10 @@ const {
   recordAttemptMock,
   applyHintMock,
   recordHintedMock,
+  markFailedMock,
   deleteSolveMock,
+  toastSuccessMock,
+  toastErrorMock,
 } = vi.hoisted(() => ({
   algorithmsState: { current: [] as Array<Record<string, unknown>> | undefined },
   subsetsState: { current: [] as Array<Record<string, unknown>> },
@@ -30,7 +33,10 @@ const {
   recordAttemptMock: vi.fn(),
   applyHintMock: vi.fn(),
   recordHintedMock: vi.fn(),
+  markFailedMock: vi.fn(),
   deleteSolveMock: vi.fn(),
+  toastSuccessMock: vi.fn(),
+  toastErrorMock: vi.fn(),
 }));
 
 vi.mock("@/db/hooks", () => ({
@@ -74,7 +80,12 @@ vi.mock("@/lib/algorithms/algorithm-training", () => ({
   recordAlgorithmAttempt: recordAttemptMock,
   applyHintReview: applyHintMock,
   recordHintedAttempt: recordHintedMock,
+  markAlgorithmAttemptFailed: markFailedMock,
   deleteAlgorithmSolve: deleteSolveMock,
+}));
+
+vi.mock("sonner", () => ({
+  toast: { success: toastSuccessMock, error: toastErrorMock },
 }));
 
 function buildAlgorithm(overrides: Record<string, unknown> = {}) {
@@ -110,6 +121,7 @@ function setupTestState(overrides: Partial<typeof settingsState> = {}) {
   recordAttemptMock.mockResolvedValue({
     quality: 4,
     isNewBest: true,
+    solveId: 1,
     review: {
       nextStatus: "learning",
       nextInterval: 1,
@@ -120,7 +132,8 @@ function setupTestState(overrides: Partial<typeof settingsState> = {}) {
   });
   deleteSolveMock.mockResolvedValue(undefined);
   applyHintMock.mockResolvedValue(undefined);
-  recordHintedMock.mockResolvedValue(undefined);
+  recordHintedMock.mockResolvedValue(2);
+  markFailedMock.mockResolvedValue(undefined);
 
   act(() => {
     useTrainerStore.setState({ activeAlgorithmSubsetId: null });
@@ -167,12 +180,14 @@ describe("AlgorithmTrainer", () => {
     expect(screen.getAllByText("AB").length).toBeGreaterThan(0);
   });
 
-  it("applies a hint review internally on reveal without recording an attempt", async () => {
+  it("applies a hint review internally on reveal without recording a timed attempt", async () => {
     renderTrainer();
 
     fireEvent.keyDown(window, { key: "Tab" });
 
-    await waitFor(() => expect(applyHintMock).toHaveBeenCalledWith("op:corner:A:AB"));
+    await waitFor(() =>
+      expect(applyHintMock).toHaveBeenCalledWith("op:corner:A:AB", "session-1"),
+    );
     expect(screen.getByText("R U R' U'")).toBeTruthy();
     expect(screen.queryByText(/DNF/i)).toBeNull();
     expect(recordAttemptMock).not.toHaveBeenCalled();
@@ -524,6 +539,79 @@ describe("AlgorithmTrainer", () => {
     fireEvent.click(undoButton);
     await waitFor(() => expect(deleteSolveMock).toHaveBeenCalledWith(12));
     expect(confirmSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("marks the last timed attempt as failed from the button", async () => {
+    settingsState.timerHoldDurationMs = 0;
+    const nowSpy = vi.spyOn(performance, "now").mockReturnValue(0);
+    renderTrainer();
+
+    fireEvent.keyDown(window, { code: "Space" });
+    fireEvent.keyUp(window, { code: "Space" });
+    nowSpy.mockReturnValue(1234);
+    fireEvent.keyDown(window, { code: "Space" });
+
+    const markButton = await screen.findByRole("button", {
+      name: "Mark failed",
+    });
+    fireEvent.click(markButton);
+
+    await waitFor(() => expect(markFailedMock).toHaveBeenCalledWith(1));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Mark failed" })).toBeNull(),
+    );
+    expect(screen.getByText("Failed")).toBeTruthy();
+    expect(screen.queryByText("New PB!")).toBeNull();
+    expect(toastSuccessMock).toHaveBeenCalledWith("Marked attempt as failed.");
+  });
+
+  it("marks the last attempt failed with the F shortcut unless a control is focused", async () => {
+    settingsState.timerHoldDurationMs = 0;
+    const nowSpy = vi.spyOn(performance, "now").mockReturnValue(0);
+    renderTrainer();
+
+    fireEvent.keyDown(window, { code: "Space" });
+    fireEvent.keyUp(window, { code: "Space" });
+    nowSpy.mockReturnValue(1234);
+    fireEvent.keyDown(window, { code: "Space" });
+
+    await screen.findByRole("button", { name: "Mark failed" });
+    const showButton = screen.getByRole("button", { name: "Show algorithm" });
+    showButton.focus();
+    fireEvent.keyDown(showButton, { key: "f" });
+    expect(markFailedMock).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: "f" });
+    await waitFor(() => expect(markFailedMock).toHaveBeenCalledWith(1));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Mark failed" })).toBeNull(),
+    );
+    expect(toastSuccessMock).toHaveBeenCalledWith("Marked attempt as failed.");
+  });
+
+  it("hides Mark failed for a revealed attempt", async () => {
+    settingsState.timerHoldDurationMs = 0;
+    const nowSpy = vi.spyOn(performance, "now").mockReturnValue(0);
+    renderTrainer();
+
+    fireEvent.keyDown(window, { key: "Tab" });
+    await waitFor(() =>
+      expect(applyHintMock).toHaveBeenCalledWith("op:corner:A:AB", "session-1"),
+    );
+    fireEvent.keyDown(window, { code: "Space" });
+    fireEvent.keyUp(window, { code: "Space" });
+    nowSpy.mockReturnValue(1234);
+    fireEvent.keyDown(window, { code: "Space" });
+
+    await waitFor(() =>
+      expect(recordHintedMock).toHaveBeenCalledWith(
+        "op:corner:A:AB",
+        "session-1",
+        1234,
+      ),
+    );
+    expect(screen.queryByRole("button", { name: "Mark failed" })).toBeNull();
+    expect(screen.getByText("Hint used")).toBeTruthy();
   });
 });
 

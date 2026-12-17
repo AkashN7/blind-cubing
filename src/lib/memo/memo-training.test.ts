@@ -87,7 +87,94 @@ describe("recordMemoReview", () => {
       timestamp: now,
       correct: true,
       source: "typed",
+      elapsedMs: undefined,
+      intervalBefore: 0,
+      scheduledIntervalDays: undefined,
+      easeBefore: 2.5,
+      repetitionsBefore: 0,
+      statusBefore: "new",
+      sessionId: undefined,
+      subsetId: undefined,
+      orderIndex: undefined,
+      answer: undefined,
+      wordSnapshot: "Apple",
     });
+  });
+
+  it("snapshots pre-review SRS state and capture metadata on the event", async () => {
+    const lastReviewed = Date.UTC(2026, 0, 1);
+    const nextReviewAt = lastReviewed + 6 * 86_400_000;
+    pairGetMock.mockResolvedValue(
+      memoPair({
+        progress: {
+          "pair-to-word": progress({
+            status: "reviewing",
+            lastReviewed,
+            nextReviewAt,
+            interval: 6,
+            easeFactor: 2.6,
+            repetitions: 3,
+            correctCount: 4,
+            incorrectCount: 1,
+          }),
+          "word-to-pair": progress(),
+        },
+      }),
+    );
+    const now = Date.UTC(2026, 0, 2);
+
+    await recordMemoReview("AB", "pair-to-word", true, "typed", now, {
+      elapsedMs: 1234,
+      subsetId: "subset-1",
+      sessionId: "session-1",
+      orderIndex: 4,
+      answer: "Apple",
+    });
+
+    expect(reviewAddMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pairId: "AB",
+        mode: "pair-to-word",
+        timestamp: now,
+        correct: true,
+        source: "typed",
+        elapsedMs: 1234,
+        intervalBefore: 6,
+        scheduledIntervalDays: 6,
+        easeBefore: 2.6,
+        repetitionsBefore: 3,
+        statusBefore: "reviewing",
+        sessionId: "session-1",
+        subsetId: "subset-1",
+        orderIndex: 4,
+        answer: "Apple",
+        wordSnapshot: "Apple",
+      }),
+    );
+  });
+
+  it("sanitizes invalid elapsed time and omits answers on reveal events", async () => {
+    const now = Date.UTC(2026, 0, 2);
+
+    await recordMemoReview("AB", "pair-to-word", false, "reveal", now, {
+      elapsedMs: -5,
+      subsetId: null,
+      sessionId: "session-1",
+      orderIndex: 1,
+      answer: "Apple",
+    });
+
+    expect(reviewAddMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: "reveal",
+        elapsedMs: undefined,
+        subsetId: undefined,
+        sessionId: "session-1",
+        orderIndex: 1,
+        answer: undefined,
+        wordSnapshot: "Apple",
+      }),
+    );
   });
 
   it("resets only the selected schedule when an answer is revealed", async () => {

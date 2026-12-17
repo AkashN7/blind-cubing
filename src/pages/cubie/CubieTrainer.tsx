@@ -1,5 +1,6 @@
 import { Check, Shuffle } from "lucide-react";
 import { useRef, useState, type FormEvent } from "react";
+import { toast } from "sonner";
 import { CubieCubeView } from "@/components/cube/CubieCubeView";
 import { Button } from "@/components/ui/button";
 import {
@@ -12,16 +13,26 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import type { CubieAttempt } from "@/db/database";
+import { recordCubieAttempt } from "@/lib/cube/cubie-attempts";
 import {
   CUBIE_TRAINING_MODE_LABELS,
   CUBIE_TRAINING_MODES,
   createCubieRound,
   isCubieTrainingMode,
+  type CubieTrainerRound,
+  type CubieTrainingMode,
 } from "@/lib/cube/cubie-trainer";
 import { formatStickerLabel } from "@/lib/cube/speffz";
 import { useSettingsStore } from "@/stores/settings-store";
 
 type Feedback = "correct" | "wrong" | "empty" | null;
+
+function toAttemptMode(mode: CubieTrainingMode): CubieAttempt["mode"] {
+  if (mode === "edges") return "edge";
+  if (mode === "corners") return "corner";
+  return "both";
+}
 
 export function CubieTrainer() {
   const mode = useSettingsStore((state) => state.cubieTrainingMode);
@@ -30,8 +41,35 @@ export function CubieTrainer() {
   const [answer, setAnswer] = useState("");
   const [feedback, setFeedback] = useState<Feedback>(null);
   const answerInputRef = useRef<HTMLInputElement>(null);
+  const roundShownAtRef = useRef<number>(performance.now());
+
+  const recordAttempt = (
+    currentRound: CubieTrainerRound,
+    userAnswer: string,
+  ) => {
+    const marked = currentRound.stickers.find((sticker) => sticker.marked);
+    try {
+      const saved = recordCubieAttempt({
+        timestamp: Date.now(),
+        mode: toAttemptMode(mode),
+        pieceType: currentRound.pieceType,
+        markedSticker:
+          currentRound.markedSticker ?? marked?.position ?? currentRound.answer,
+        correctAnswer: currentRound.answer,
+        userAnswer,
+        correct: userAnswer === currentRound.answer,
+        elapsedMs: Math.round(performance.now() - roundShownAtRef.current),
+      });
+      void Promise.resolve(saved).catch(() => {
+        toast.error("Could not record this cubie attempt.");
+      });
+    } catch {
+      toast.error("Could not record this cubie attempt.");
+    }
+  };
 
   const startNewRound = () => {
+    roundShownAtRef.current = performance.now();
     setRound(createCubieRound({ mode }));
     setAnswer("");
     setFeedback(null);
@@ -42,6 +80,7 @@ export function CubieTrainer() {
     if (!isCubieTrainingMode(value) || value === mode) return;
 
     setMode(value);
+    roundShownAtRef.current = performance.now();
     setRound(createCubieRound({ mode: value }));
     setAnswer("");
     setFeedback(null);
@@ -63,11 +102,13 @@ export function CubieTrainer() {
 
     if (answer === round.answer) {
       setFeedback("correct");
+      recordAttempt(round, answer);
       return;
     }
 
     setAnswer("");
     setFeedback("wrong");
+    recordAttempt(round, answer);
     answerInputRef.current?.focus();
   };
 
@@ -193,7 +234,8 @@ export function CubieTrainer() {
           </p>
           <p>
             The rest of the cube is black so only the target piece can be
-            studied. This mode does not yet record scores or history.
+            studied. Your checks are recorded locally and appear in
+            Statistics.
           </p>
         </CardContent>
       </Card>

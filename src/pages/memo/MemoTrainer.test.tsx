@@ -332,6 +332,85 @@ describe("MemoTrainer", () => {
     );
   });
 
+  it("captures card metadata and increments review order within a session", async () => {
+    const user = userEvent.setup();
+    renderTrainer();
+
+    const currentPair = getCurrentPairId();
+    const answerInput = screen.getByRole("textbox", { name: "Your answer" });
+
+    await user.type(answerInput, "wrong{Enter}");
+    await waitFor(() => expect(addReviewMock).toHaveBeenCalledTimes(1));
+    await user.click(screen.getByRole("button", { name: /Show answer/i }));
+    await waitFor(() => expect(addReviewMock).toHaveBeenCalledTimes(2));
+
+    const wrongReview = addReviewMock.mock.calls[0][0];
+    const revealReview = addReviewMock.mock.calls[1][0];
+
+    expect(wrongReview).toMatchObject({
+      pairId: currentPair,
+      mode: "pair-to-word",
+      correct: false,
+      source: "typed",
+      answer: "wrong",
+      wordSnapshot: getWord(currentPair),
+      orderIndex: 0,
+      subsetId: undefined,
+      sessionId: expect.any(String),
+    });
+    expect(wrongReview.elapsedMs).toEqual(expect.any(Number));
+    expect(wrongReview.elapsedMs).toBeGreaterThanOrEqual(0);
+
+    expect(revealReview).toMatchObject({
+      pairId: currentPair,
+      mode: "pair-to-word",
+      correct: false,
+      source: "reveal",
+      answer: undefined,
+      wordSnapshot: getWord(currentPair),
+      orderIndex: 1,
+      sessionId: wrongReview.sessionId,
+    });
+  });
+
+  it("captures the active subset and starts a fresh capture session when it changes", async () => {
+    const user = userEvent.setup();
+    renderTrainer();
+
+    act(() => useTrainerStore.getState().setActiveSubsetId("only-ac"));
+    await waitFor(() => expect(getCurrentPairId()).toBe("AC"));
+
+    await user.type(
+      screen.getByRole("textbox", { name: "Your answer" }),
+      `${getWord("AC")}{Enter}`,
+    );
+    await waitFor(() => expect(addReviewMock).toHaveBeenCalledTimes(1));
+    const firstReview = addReviewMock.mock.calls[0][0];
+    expect(firstReview).toMatchObject({
+      pairId: "AC",
+      subsetId: "only-ac",
+      orderIndex: 0,
+      answer: "Acorn",
+    });
+
+    act(() => useTrainerStore.getState().setActiveSubsetId("only-ab"));
+    await waitFor(() => expect(getCurrentPairId()).toBe("AB"));
+
+    await user.type(
+      screen.getByRole("textbox", { name: "Your answer" }),
+      `${getWord("AB")}{Enter}`,
+    );
+    await waitFor(() => expect(addReviewMock).toHaveBeenCalledTimes(2));
+    const secondReview = addReviewMock.mock.calls[1][0];
+    expect(secondReview).toMatchObject({
+      pairId: "AB",
+      subsetId: "only-ab",
+      orderIndex: 0,
+      answer: "Apple",
+    });
+    expect(secondReview.sessionId).not.toBe(firstReview.sessionId);
+  });
+
   it("stays on the same pair and counts a wrong submission after revealing the answer", async () => {
     const user = userEvent.setup();
     const { rerender } = renderTrainer();

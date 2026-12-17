@@ -10,6 +10,26 @@ export type Penalty = "none" | "+2" | "DNF";
 export type TimerMode = "single" | "multi";
 export type MemoReviewSource = "typed" | "reveal";
 export type MemoTrainingMode = "pair-to-word" | "word-to-pair";
+export type AlgorithmAttemptOutcomeType = "success" | "fail" | "revealed";
+export type ScrambleErrorType =
+  | "wrong_target"
+  | "missed_flip"
+  | "extra_flip"
+  | "twist_direction"
+  | "missed_twist"
+  | "extra_twist"
+  | "parity"
+  | "invalid_cycle"
+  | "invalid_input";
+export type GoalMetric =
+  | "single"
+  | "ao5"
+  | "ao12"
+  | "dnfRate"
+  | "memoRetention"
+  | "memoCoverage"
+  | "algCoverage"
+  | "weeklyMinutes";
 
 export interface MemoTrainingProgress {
   status: ReviewStatus;
@@ -28,6 +48,7 @@ export interface MemoPair {
   image?: string;
   notes?: string;
   progress: Record<MemoTrainingMode, MemoTrainingProgress>;
+  resetAt?: Partial<Record<MemoTrainingMode, number>>;
 }
 
 export interface Algorithm {
@@ -68,6 +89,12 @@ export interface Solve {
   userMemo?: string;
   correct?: boolean;
   notes?: string;
+  outcome?: AlgorithmAttemptOutcomeType;
+  quality?: number;
+  intervalBefore?: number;
+  easeBefore?: number;
+  repetitionsBefore?: number;
+  algorithmSnapshot?: string;
 }
 
 export interface MemoReviewEvent {
@@ -77,6 +104,66 @@ export interface MemoReviewEvent {
   timestamp: number;
   correct: boolean;
   source: MemoReviewSource;
+  elapsedMs?: number;
+  intervalBefore?: number;
+  scheduledIntervalDays?: number;
+  easeBefore?: number;
+  repetitionsBefore?: number;
+  statusBefore?: ReviewStatus;
+  sessionId?: string;
+  subsetId?: string;
+  orderIndex?: number;
+  answer?: string;
+  wordSnapshot?: string;
+}
+
+export interface ScrambleAttempt {
+  id?: number;
+  timestamp: number;
+  scramble: string;
+  method: BldMethod;
+  buffers: {
+    corner: string;
+    edge: string;
+    parityEdgeSwap: string;
+  };
+  edgesInput: string;
+  cornersInput: string;
+  flipsInput: string;
+  twistsInput: string;
+  result: {
+    edges: boolean;
+    corners: boolean;
+    flips: boolean;
+    twists: boolean;
+    parity: boolean;
+  };
+  valid: boolean;
+  errorTypes: ScrambleErrorType[];
+  elapsedMs?: number;
+  solutionShown: boolean;
+}
+
+export interface CubieAttempt {
+  id?: number;
+  timestamp: number;
+  mode: "edge" | "corner" | "both";
+  pieceType: PieceType;
+  markedSticker: string;
+  correctAnswer: string;
+  userAnswer: string;
+  correct: boolean;
+  elapsedMs?: number;
+}
+
+export interface Goal {
+  id: string;
+  title: string;
+  metric: GoalMetric;
+  targetValue: number;
+  targetDate?: number;
+  createdAt: number;
+  archivedAt?: number;
 }
 
 export interface Session {
@@ -143,6 +230,9 @@ export class BlindCubingDB extends Dexie {
   sessions!: EntityTable<Session, "id">;
   subsets!: EntityTable<TrainingSubset, "id">;
   memoReviews!: EntityTable<MemoReviewEvent, "id">;
+  scrambleAttempts!: EntityTable<ScrambleAttempt, "id">;
+  cubieAttempts!: EntityTable<CubieAttempt, "id">;
+  goals!: EntityTable<Goal, "id">;
   meta!: EntityTable<MetaEntry, "key">;
 
   constructor(name = "blind-cubing") {
@@ -271,6 +361,18 @@ export class BlindCubingDB extends Dexie {
             }
           });
       });
+    this.version(10).stores({
+      memoPairs: "id, lastReviewed, nextReviewAt",
+      algorithms: "id, method, pieceType, buffer, target, status, lastReviewed, nextReviewAt",
+      solves: "++id, sessionId, trainerType, timestamp, correct, algorithmId, [trainerType+timestamp], [sessionId+timestamp], [algorithmId+timestamp]",
+      sessions: "id, trainerType, lastUsedAt",
+      subsets: "id, type, createdAt",
+      memoReviews: "++id, pairId, timestamp, mode, [mode+timestamp], [pairId+mode+timestamp]",
+      scrambleAttempts: "++id, timestamp, method, [method+timestamp]",
+      cubieAttempts: "++id, timestamp, pieceType, markedSticker, [pieceType+timestamp]",
+      goals: "id, metric, createdAt",
+      meta: "key",
+    });
   }
 }
 

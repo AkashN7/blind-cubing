@@ -107,13 +107,25 @@ export function MemoTrainer() {
   const [sessionStats, setSessionStats] = useState({ correct: 0, incorrect: 0 });
   const answerInputRef = useRef<HTMLInputElement>(null);
   const revealedPairIdRef = useRef<string | null>(null);
+  const cardShownAtRef = useRef<number>(performance.now());
+  const trainerSessionIdRef = useRef<string>(crypto.randomUUID());
+  const previousSessionKeyRef = useRef(sessionKey);
+  const reviewOrderRef = useRef(0);
 
   useEffect(() => {
     setSessionStats({ correct: 0, incorrect: 0 });
   }, [memoTrainingMode]);
 
   useEffect(() => {
+    if (previousSessionKeyRef.current === sessionKey) return;
+    previousSessionKeyRef.current = sessionKey;
+    trainerSessionIdRef.current = crypto.randomUUID();
+    reviewOrderRef.current = 0;
+  }, [sessionKey]);
+
+  useEffect(() => {
     revealedPairIdRef.current = null;
+    cardShownAtRef.current = performance.now();
     setAnswer("");
     setShowAnswer(false);
     setFeedback("");
@@ -125,22 +137,43 @@ export function MemoTrainer() {
   }, [activePairKey]);
 
   const recordIncorrect = useCallback(
-    async (pair: MemoPair, source: MemoReviewSource) => {
-      await recordMemoReview(pair.id, memoTrainingMode, false, source);
+    async (
+      pair: MemoPair,
+      source: MemoReviewSource,
+      submittedAnswer?: string,
+    ) => {
+      await recordMemoReview(
+        pair.id,
+        memoTrainingMode,
+        false,
+        source,
+        Date.now(),
+        {
+          elapsedMs: Math.round(performance.now() - cardShownAtRef.current),
+          subsetId: activeSubsetId,
+          sessionId: trainerSessionIdRef.current,
+          orderIndex: reviewOrderRef.current,
+          answer: source === "typed" ? submittedAnswer : undefined,
+        },
+      );
+      reviewOrderRef.current += 1;
       setSessionStats((current) => ({
         ...current,
         incorrect: current.incorrect + 1,
       }));
     },
-    [memoTrainingMode],
+    [activeSubsetId, memoTrainingMode],
   );
 
-  const recordResult = async (wasCorrect: boolean) => {
+  const recordResult = async (
+    wasCorrect: boolean,
+    normalizedAnswer: string,
+  ) => {
     if (!activePair) return;
 
     try {
       if (!wasCorrect) {
-        await recordIncorrect(activePair, "typed");
+        await recordIncorrect(activePair, "typed", normalizedAnswer);
         setAnswer("");
         setFeedback("Not quite. Try again.");
         answerInputRef.current?.focus();
@@ -152,7 +185,21 @@ export function MemoTrainer() {
         return;
       }
 
-      await recordMemoReview(activePair.id, memoTrainingMode, true, "typed");
+      await recordMemoReview(
+        activePair.id,
+        memoTrainingMode,
+        true,
+        "typed",
+        Date.now(),
+        {
+          elapsedMs: Math.round(performance.now() - cardShownAtRef.current),
+          subsetId: activeSubsetId,
+          sessionId: trainerSessionIdRef.current,
+          orderIndex: reviewOrderRef.current,
+          answer: normalizedAnswer,
+        },
+      );
+      reviewOrderRef.current += 1;
       setSessionStats((current) => ({
         ...current,
         correct: current.correct + 1,
@@ -177,7 +224,7 @@ export function MemoTrainer() {
       memoTrainingMode === "pair-to-word"
         ? normalizedAnswer.toLowerCase() === expectedAnswer.trim().toLowerCase()
         : normalizedAnswer.toUpperCase() === expectedAnswer.trim().toUpperCase();
-    await recordResult(wasCorrect);
+    await recordResult(wasCorrect, normalizedAnswer);
   };
 
   const revealAnswer = useCallback(() => {

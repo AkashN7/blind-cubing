@@ -36,6 +36,7 @@ import {
   resolveMemoProgress,
   resetAllMemoProgress,
   resetMemoProgressForMode,
+  withMemoResetAt,
 } from "@/lib/memo/memo-progress";
 import { filterMemoPairs } from "@/lib/training/filters";
 import { activeFiltersToMemoFilters, getFiltersForType, type ActiveFilter } from "@/lib/filters/filter-definitions";
@@ -107,6 +108,11 @@ export function MemoManager() {
     await updatePair(pair.id, {
       word,
       progress: resetAllMemoProgress(pair),
+      resetAt: withMemoResetAt(
+        pair,
+        ["pair-to-word", "word-to-pair"],
+        Date.now(),
+      ),
     });
   };
 
@@ -125,6 +131,7 @@ export function MemoManager() {
         progress: resetMemoProgressForMode(pair, memoTrainingMode, {
           resetStats: true,
         }),
+        resetAt: withMemoResetAt(pair, [memoTrainingMode], Date.now()),
       });
       toast.success(
         `Reset ${modeLabel} learning status and stats for letter pair ${pair.id}`,
@@ -223,6 +230,7 @@ export function MemoManager() {
 
   const handleCsvImport = async (rows: MemoCsvRow[], mode: "merge" | "replace") => {
     const rowMap = new Map((await db.memoPairs.toArray()).map((pair) => [pair.id, pair]));
+    const now = Date.now();
 
     const nextRows = rows.map((row) => {
       const existing = rowMap.get(row.id);
@@ -238,11 +246,16 @@ export function MemoManager() {
               "pair-to-word": resolveMemoProgress(existing, "pair-to-word"),
               "word-to-pair": resolveMemoProgress(existing, "word-to-pair"),
             };
+      const resetAt =
+        wordChanged && existing
+          ? withMemoResetAt(existing, ["pair-to-word", "word-to-pair"], now)
+          : existing?.resetAt;
       return {
         id: row.id,
         word: row.word ?? existing?.word ?? "",
         notes: row.notes ?? existing?.notes ?? "",
         progress,
+        ...(resetAt ? { resetAt } : {}),
       } satisfies MemoPair;
     });
 

@@ -5,6 +5,7 @@ import {
   deleteAlgorithmSolve,
   deleteAllAlgorithmSolves,
   getOrCreateAlgorithmSession,
+  markAlgorithmAttemptFailed,
   recordAlgorithmAttempt,
   recordHintedAttempt,
 } from "./algorithm-training";
@@ -15,6 +16,7 @@ const {
   algorithmModify,
   solvesAdd,
   solvesGet,
+  solvesUpdate,
   solvesDelete,
   solvesWhereDelete,
   solvesWhereToArray,
@@ -29,6 +31,7 @@ const {
   algorithmModify: vi.fn(),
   solvesAdd: vi.fn(),
   solvesGet: vi.fn(),
+  solvesUpdate: vi.fn(),
   solvesDelete: vi.fn(),
   solvesWhereDelete: vi.fn(),
   solvesWhereToArray: vi.fn(),
@@ -49,6 +52,7 @@ vi.mock("@/db/database", () => ({
     solves: {
       add: solvesAdd,
       get: solvesGet,
+      update: solvesUpdate,
       delete: solvesDelete,
       where: () => ({
         equals: () => ({
@@ -100,12 +104,13 @@ describe("algorithm-training", () => {
     sessionsUpdate.mockResolvedValue(undefined);
     sessionsWhereToArray.mockResolvedValue([]);
     solvesAdd.mockResolvedValue(1);
+    solvesUpdate.mockResolvedValue(1);
   });
 
-  it("records a first completed run as a new best with quality 5", async () => {
+  it("records a first completed run as a new best with quality 4", async () => {
     const outcome = await recordAlgorithmAttempt(baseAlgorithm.id, "session-1", 4321);
 
-    expect(outcome).toMatchObject({ quality: 5, isNewBest: true });
+    expect(outcome).toMatchObject({ quality: 4, isNewBest: true, solveId: 1 });
     expect(algorithmsUpdate).toHaveBeenCalledWith(
       baseAlgorithm.id,
       expect.objectContaining({
@@ -123,19 +128,31 @@ describe("algorithm-training", () => {
         algorithmId: baseAlgorithm.id,
         totalTimeMs: 4321,
         penalty: "none",
+        outcome: "success",
+        quality: 4,
+        intervalBefore: 0,
+        easeBefore: 2.5,
+        repetitionsBefore: 0,
+        algorithmSnapshot: baseAlgorithm.algorithm,
       }),
     );
   });
 
-  it("awards quality 5 when a completed run beats the personal best", async () => {
+  it("keeps quality 4 when a completed run beats the personal best", async () => {
     algorithmsGet.mockResolvedValue({ ...baseAlgorithm, bestTimeMs: 5000 });
 
     const outcome = await recordAlgorithmAttempt(baseAlgorithm.id, "session-1", 4200);
 
-    expect(outcome).toMatchObject({ quality: 5, isNewBest: true });
+    expect(outcome).toMatchObject({ quality: 4, isNewBest: true, solveId: 1 });
     expect(algorithmsUpdate).toHaveBeenCalledWith(
       baseAlgorithm.id,
       expect.objectContaining({ bestTimeMs: 4200, lastTimeMs: 4200 }),
+    );
+    expect(solvesAdd).toHaveBeenCalledWith(
+      expect.objectContaining({
+        outcome: "success",
+        quality: 4,
+      }),
     );
   });
 
@@ -151,34 +168,88 @@ describe("algorithm-training", () => {
     );
   });
 
-  it("applies a hint review internally without recording an attempt", async () => {
+  it("records a hint review, updates the schedule, and logs a revealed solve", async () => {
     algorithmsGet.mockResolvedValue({
       ...baseAlgorithm,
       bestTimeMs: 4000,
       interval: 6,
       repetitions: 3,
     });
+    sessionsAdd.mockImplementation(async (session: { id: string }) => session.id);
 
     await applyHintReview(baseAlgorithm.id);
 
+    const now = Date.UTC(2026, 0, 1);
+    const createdSession = sessionsAdd.mock.calls[0]?.[0] as { id: string };
     expect(algorithmsUpdate).toHaveBeenCalledWith(
       baseAlgorithm.id,
       expect.objectContaining({
         status: "new",
         interval: 0,
+        easeFactor: 2.3,
         repetitions: 0,
-        nextReviewAt: Date.UTC(2026, 0, 1),
+        nextReviewAt: now,
       }),
     );
     expect(algorithmsUpdate.mock.calls[0][1]).not.toHaveProperty("bestTimeMs");
-    expect(solvesAdd).not.toHaveBeenCalled();
-    expect(sessionsUpdate).not.toHaveBeenCalled();
+    expect(solvesAdd).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: createdSession.id,
+        trainerType: "algorithm",
+        algorithmId: baseAlgorithm.id,
+        timestamp: now,
+        totalTimeMs: 0,
+        penalty: "none",
+        hintUsed: true,
+        outcome: "revealed",
+        quality: 2,
+        intervalBefore: 6,
+        easeBefore: 2.5,
+        repetitionsBefore: 3,
+        algorithmSnapshot: baseAlgorithm.algorithm,
+      }),
+    );
+    expect(sessionsUpdate).toHaveBeenCalledWith(createdSession.id, { lastUsedAt: now });
   });
 
-  it("records a hinted attempt as a timed solve without touching the schedule", async () => {
-    await recordHintedAttempt(baseAlgorithm.id, "session-1", 2750);
+  it("uses an explicit session id for a hint review", async () => {
+    algorithmsGet.mockResolvedValue({
+      ...baseAlgorithm,
+      interval: 6,
+      easeFactor: 2.6,
+      repetitions: 3,
+    });
 
-    expect(algorithmsGet).not.toHaveBeenCalled();
+    await applyHintReview(baseAlgorithm.id, "session-1");
+
+    expect(sessionsWhereToArray).not.toHaveBeenCalled();
+    expect(solvesAdd).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: "session-1",
+        outcome: "revealed",
+        quality: 2,
+        intervalBefore: 6,
+        easeBefore: 2.6,
+        repetitionsBefore: 3,
+        algorithmSnapshot: baseAlgorithm.algorithm,
+      }),
+    );
+    expect(sessionsUpdate).toHaveBeenCalledWith("session-1", {
+      lastUsedAt: Date.UTC(2026, 0, 1),
+    });
+  });
+
+  it("records a hinted attempt with snapshots without touching the schedule", async () => {
+    algorithmsGet.mockResolvedValue({
+      ...baseAlgorithm,
+      interval: 6,
+      easeFactor: 2.6,
+      repetitions: 3,
+    });
+
+    const solveId = await recordHintedAttempt(baseAlgorithm.id, "session-1", 2750);
+
+    expect(solveId).toBe(1);
     expect(algorithmsUpdate).not.toHaveBeenCalled();
     expect(solvesAdd).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -188,9 +259,130 @@ describe("algorithm-training", () => {
         totalTimeMs: 2750,
         penalty: "none",
         hintUsed: true,
+        outcome: "revealed",
+        quality: 2,
+        intervalBefore: 6,
+        easeBefore: 2.6,
+        repetitionsBefore: 3,
+        algorithmSnapshot: baseAlgorithm.algorithm,
       }),
     );
     expect(sessionsUpdate).toHaveBeenCalledWith("session-1", { lastUsedAt: Date.UTC(2026, 0, 1) });
+  });
+
+  it("skips a hinted attempt when the algorithm no longer exists", async () => {
+    algorithmsGet.mockResolvedValue(undefined);
+
+    await expect(
+      recordHintedAttempt(baseAlgorithm.id, "session-1", 2750),
+    ).resolves.toBeNull();
+    expect(solvesAdd).not.toHaveBeenCalled();
+    expect(sessionsUpdate).not.toHaveBeenCalled();
+  });
+
+  it("marks an attempt failed, re-applies SM-2, and recomputes stored times", async () => {
+    const now = Date.UTC(2026, 0, 2);
+    solvesGet.mockResolvedValue({
+      id: 9,
+      algorithmId: baseAlgorithm.id,
+      timestamp: now,
+      totalTimeMs: 1234,
+      penalty: "none",
+      outcome: "success",
+      quality: 4,
+      intervalBefore: 6,
+      easeBefore: 2.6,
+      repetitionsBefore: 3,
+    });
+    algorithmsGet.mockResolvedValue({
+      ...baseAlgorithm,
+      interval: 12,
+      easeFactor: 2.7,
+      repetitions: 4,
+      bestTimeMs: 1234,
+      lastTimeMs: 1234,
+    });
+    solvesWhereToArray.mockResolvedValue([
+      { id: 9, timestamp: now, totalTimeMs: 1234, penalty: "none", outcome: "success" },
+      { id: 8, timestamp: now - 500, totalTimeMs: 2000, penalty: "none", outcome: "success" },
+      { id: 7, timestamp: now - 1000, totalTimeMs: 1500, penalty: "none", outcome: "success" },
+      { id: 6, timestamp: now - 200, totalTimeMs: 100, penalty: "none", hintUsed: true },
+      { id: 5, timestamp: now - 300, totalTimeMs: 200, penalty: "none", outcome: "revealed" },
+      { id: 4, timestamp: now - 400, totalTimeMs: 300, penalty: "DNF" },
+    ]);
+
+    const updated: Record<string, unknown> = {
+      ...baseAlgorithm,
+      interval: 12,
+      easeFactor: 2.7,
+      repetitions: 4,
+      bestTimeMs: 1234,
+      lastTimeMs: 1234,
+    };
+    algorithmModify.mockImplementation(
+      (callback: (algorithm: Record<string, unknown>) => void) => callback(updated),
+    );
+
+    await markAlgorithmAttemptFailed(9);
+
+    expect(solvesUpdate).toHaveBeenCalledWith(9, { outcome: "fail", quality: 2 });
+    expect(algorithmModify).toHaveBeenCalledTimes(1);
+    expect(updated).toMatchObject({
+      status: "new",
+      easeFactor: 2.4,
+      interval: 0,
+      repetitions: 0,
+      nextReviewAt: now,
+      lastReviewed: now,
+      bestTimeMs: 1500,
+      lastTimeMs: 2000,
+    });
+  });
+
+  it("falls back to current algorithm SRS and clears times when no successful solves remain", async () => {
+    const now = Date.UTC(2026, 0, 2);
+    solvesGet.mockResolvedValue({
+      id: 9,
+      algorithmId: baseAlgorithm.id,
+      timestamp: now,
+      totalTimeMs: 1234,
+      penalty: "none",
+      outcome: "success",
+    });
+    algorithmsGet.mockResolvedValue({
+      ...baseAlgorithm,
+      interval: 12,
+      easeFactor: 2.6,
+      repetitions: 4,
+      bestTimeMs: 1234,
+      lastTimeMs: 1234,
+    });
+    solvesWhereToArray.mockResolvedValue([
+      { id: 6, timestamp: now - 200, totalTimeMs: 100, penalty: "none", hintUsed: true },
+      { id: 5, timestamp: now - 300, totalTimeMs: 200, penalty: "none", outcome: "revealed" },
+      { id: 4, timestamp: now - 400, totalTimeMs: 300, penalty: "DNF" },
+    ]);
+
+    const updated: Record<string, unknown> = {
+      bestTimeMs: 1234,
+      lastTimeMs: 1234,
+    };
+    algorithmModify.mockImplementation(
+      (callback: (algorithm: Record<string, unknown>) => void) => callback(updated),
+    );
+
+    await markAlgorithmAttemptFailed(9);
+
+    expect(updated).toMatchObject({
+      status: "new",
+      easeFactor: 2.4,
+      interval: 0,
+      repetitions: 0,
+      nextReviewAt: now,
+      lastReviewed: now,
+    });
+    expect(updated).not.toHaveProperty("bestTimeMs");
+    expect(updated).not.toHaveProperty("lastTimeMs");
   });
 
   it("creates a numbered algorithm session", async () => {
@@ -262,6 +454,8 @@ describe("algorithm-training", () => {
       { timestamp: 2, totalTimeMs: 700, penalty: "none", hintUsed: true },
       { timestamp: 3, totalTimeMs: 1500, penalty: "none" },
       { timestamp: 4, totalTimeMs: 900, penalty: "DNF" },
+      { timestamp: 5, totalTimeMs: 400, penalty: "none", outcome: "fail" },
+      { timestamp: 6, totalTimeMs: 300, penalty: "none", outcome: "revealed" },
     ]);
 
     const updated: Record<string, unknown> = { bestTimeMs: 1000, lastTimeMs: 1000 };
@@ -284,7 +478,9 @@ describe("algorithm-training", () => {
       penalty: "none",
     });
     solvesWhereToArray.mockResolvedValue([
+      { timestamp: 1, totalTimeMs: 600, penalty: "none", outcome: "fail" },
       { timestamp: 2, totalTimeMs: 700, penalty: "none", hintUsed: true },
+      { timestamp: 3, totalTimeMs: 650, penalty: "none", outcome: "revealed" },
       { timestamp: 4, totalTimeMs: 900, penalty: "DNF" },
     ]);
 

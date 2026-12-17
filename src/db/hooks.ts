@@ -25,6 +25,18 @@ export function useMemoReviews() {
   return useLiveQuery(() => db.memoReviews.orderBy("timestamp").toArray(), []);
 }
 
+export function useScrambleAttempts() {
+  return useLiveQuery(() => db.scrambleAttempts.orderBy("timestamp").toArray(), []);
+}
+
+export function useCubieAttempts() {
+  return useLiveQuery(() => db.cubieAttempts.orderBy("timestamp").toArray(), []);
+}
+
+export function useGoals() {
+  return useLiveQuery(() => db.goals.orderBy("createdAt").toArray(), []);
+}
+
 export function useSessions(trainerType?: string) {
   return useLiveQuery(() => {
     const query = trainerType
