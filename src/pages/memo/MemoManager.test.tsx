@@ -17,6 +17,7 @@ const {
   addSubsetMock,
   updateSubsetMock,
   setActiveSubsetMock,
+  deleteMemoReviewsMock,
   toastSuccessMock,
   toastErrorMock,
 } =
@@ -27,6 +28,7 @@ const {
     addSubsetMock: vi.fn(),
     updateSubsetMock: vi.fn(),
     setActiveSubsetMock: vi.fn(),
+    deleteMemoReviewsMock: vi.fn(),
     toastSuccessMock: vi.fn(),
     toastErrorMock: vi.fn(),
   }));
@@ -148,7 +150,7 @@ vi.mock("@/db/database", () => ({
     },
     memoReviews: {
       where: () => ({
-        equals: () => ({ delete: vi.fn() }),
+        equals: () => ({ delete: deleteMemoReviewsMock }),
       }),
     },
     transaction: async (_mode: string, ...args: unknown[]) => {
@@ -386,7 +388,12 @@ describe("MemoManager", () => {
           incorrectCount: 2,
         },
       },
+      resetAt: {
+        "pair-to-word": expect.any(Number),
+        "word-to-pair": expect.any(Number),
+      },
     });
+    expect(deleteMemoReviewsMock).not.toHaveBeenCalled();
   });
 
   it("resets the selected direction's learning status and stats after confirmation", async () => {
@@ -415,7 +422,11 @@ describe("MemoManager", () => {
         },
         "word-to-pair": abProgress["word-to-pair"],
       },
+      resetAt: {
+        "pair-to-word": expect.any(Number),
+      },
     });
+    expect(deleteMemoReviewsMock).not.toHaveBeenCalled();
     expect(toastSuccessMock).toHaveBeenCalledWith(
       "Reset Pair → Word learning status and stats for letter pair AB",
     );
@@ -474,7 +485,11 @@ describe("MemoManager", () => {
           incorrectCount: 0,
         },
       },
+      resetAt: {
+        "word-to-pair": expect.any(Number),
+      },
     });
+    expect(deleteMemoReviewsMock).not.toHaveBeenCalled();
     expect(toastSuccessMock).toHaveBeenCalledWith(
       "Reset Word → Pair learning status and stats for letter pair AB",
     );

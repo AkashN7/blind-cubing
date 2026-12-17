@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -8,15 +8,27 @@ import type {
 import { useSettingsStore } from "@/stores/settings-store";
 import { CubieTrainer } from "./CubieTrainer";
 
-const { createRoundMock } = vi.hoisted(() => ({
-  createRoundMock: vi.fn(),
-}));
+const { createRoundMock, recordAttemptMock, toastErrorMock } = vi.hoisted(
+  () => ({
+    createRoundMock: vi.fn(),
+    recordAttemptMock: vi.fn(),
+    toastErrorMock: vi.fn(),
+  }),
+);
 
 vi.mock("@/lib/cube/cubie-trainer", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/cube/cubie-trainer")>();
   return { ...actual, createCubieRound: createRoundMock };
 });
+
+vi.mock("@/lib/cube/cubie-attempts", () => ({
+  recordCubieAttempt: recordAttemptMock,
+}));
+
+vi.mock("sonner", () => ({
+  toast: { error: toastErrorMock },
+}));
 
 const cornerRound: CubieTrainerRound = {
   pieceType: "corner",
@@ -103,6 +115,9 @@ describe("CubieTrainer", () => {
         ...(mode === "edges" ? edgeRound : cornerRound),
       }),
     );
+    recordAttemptMock.mockReset();
+    recordAttemptMock.mockResolvedValue(1);
+    toastErrorMock.mockReset();
   });
 
   it("shows the marked sticker and accepts a correct answer before advancing", async () => {
@@ -190,6 +205,83 @@ describe("CubieTrainer", () => {
       }),
     ).toBeTruthy();
     expect((answerInput() as HTMLInputElement).value).toBe("");
+
+    await user.type(answerInput(), "c{Enter}");
+    await waitFor(() => expect(recordAttemptMock).toHaveBeenCalledTimes(1));
+    expect(recordAttemptMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mode: "edge",
+        pieceType: "edge",
+        markedSticker: "C",
+        correctAnswer: "C",
+        userAnswer: "C",
+        correct: true,
+      }),
+    );
+  });
+
+  it("records wrong and correct checks with elapsed time", async () => {
+    const user = userEvent.setup();
+    render(<CubieTrainer />);
+
+    await user.type(answerInput(), "a{Enter}");
+    await waitFor(() => expect(recordAttemptMock).toHaveBeenCalledTimes(1));
+    expect(recordAttemptMock).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        timestamp: expect.any(Number),
+        mode: "both",
+        pieceType: "corner",
+        markedSticker: "C",
+        correctAnswer: "C",
+        userAnswer: "A",
+        correct: false,
+        elapsedMs: expect.any(Number),
+      }),
+    );
+
+    await user.type(answerInput(), "c{Enter}");
+    await waitFor(() => expect(recordAttemptMock).toHaveBeenCalledTimes(2));
+    expect(recordAttemptMock).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        mode: "both",
+        pieceType: "corner",
+        markedSticker: "C",
+        correctAnswer: "C",
+        userAnswer: "C",
+        correct: true,
+        elapsedMs: expect.any(Number),
+      }),
+    );
+
+    await user.keyboard("{Enter}");
+    await user.click(screen.getByRole("button", { name: "Check" }));
+    expect(recordAttemptMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("explains that attempts are stored locally in Statistics", () => {
+    render(<CubieTrainer />);
+
+    expect(
+      screen.getByText(/recorded locally and appear in Statistics/i),
+    ).toBeTruthy();
+    expect(screen.queryByText(/does not yet record/i)).toBeNull();
+  });
+
+  it("reports recording failures without breaking feedback", async () => {
+    recordAttemptMock.mockRejectedValueOnce(new Error("storage failed"));
+    const user = userEvent.setup();
+    render(<CubieTrainer />);
+
+    await user.type(answerInput(), "a{Enter}");
+
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith(
+        "Could not record this cubie attempt.",
+      ),
+    );
+    expect(feedback().textContent).toMatch(/Not quite/);
   });
 
   it("starts a fresh round from New piece", async () => {

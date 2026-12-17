@@ -61,6 +61,8 @@ export interface CubieTrainerRound {
   stickers: CubieTrainerSticker[];
   answer: SpeffzLetter;
   markedFace: CubeFace;
+  /** Slot-position letter of the marked sticker, when available. */
+  markedSticker?: SpeffzLetter;
 }
 
 export type RandomSource = () => number;
@@ -245,6 +247,7 @@ export function createPlacedCubieRound(
     stickers,
     answer: marked.answer,
     markedFace: marked.face,
+    markedSticker: marked.position,
   };
 }
 

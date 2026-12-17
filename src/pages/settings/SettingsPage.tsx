@@ -19,23 +19,12 @@ import {
 } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
-import { db } from "@/db/database";
 import { resetAllUserData } from "@/db/seed-data";
+import { exportLocalBackup, importLocalBackup } from "@/lib/db/backup";
 import { cn } from "@/lib/utils";
 import { METHOD_LABELS } from "@/lib/algorithms/method-labels";
 import type { BldMethod } from "@/lib/cube/speffz";
 import {
-  isMemoTrainingMode,
-  normalizeMemoPairRecord,
-  normalizeMemoReviewEvent,
-} from "@/lib/memo/memo-progress";
-import {
-  isBldMethod,
-  isColorScheme,
-  isFlashcardOrder,
-  isParityEdgeSwap,
-  isSpeffzLetter,
-  isThemePreference,
   useSettingsStore,
   type FlashcardOrder,
   type ThemePreference,
@@ -48,17 +37,8 @@ export function SettingsPage() {
   const exportData = async () => {
     setBusy(true);
     try {
-      const payload = {
-        exportedAt: new Date().toISOString(),
-        settings: pickSettings(useSettingsStore.getState()),
-        memoPairs: await db.memoPairs.toArray(),
-        algorithms: await db.algorithms.toArray(),
-        solves: await db.solves.toArray(),
-        sessions: await db.sessions.toArray(),
-        subsets: await db.subsets.toArray(),
-        memoReviews: await db.memoReviews.toArray(),
-      };
-      const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      const rawJson = await exportLocalBackup();
+      const blob = new Blob([rawJson], {
         type: "application/json",
       });
       const url = URL.createObjectURL(blob);
@@ -78,94 +58,7 @@ export function SettingsPage() {
   const importData = async (file: File) => {
     setBusy(true);
     try {
-      const parsed = JSON.parse(await file.text()) as {
-        settings?: Partial<ReturnType<typeof pickSettings>>;
-        memoPairs?: unknown[];
-        algorithms?: unknown[];
-        solves?: unknown[];
-        sessions?: unknown[];
-        subsets?: unknown[];
-        memoReviews?: unknown[];
-      };
-
-      if (parsed.settings) {
-        const next = parsed.settings;
-
-        if (typeof next.theme === "string" && isThemePreference(next.theme)) {
-          settings.setTheme(next.theme);
-        }
-        if (typeof next.primaryMethod === "string" && isBldMethod(next.primaryMethod)) {
-          settings.setPrimaryMethod(next.primaryMethod);
-        }
-        if (typeof next.cornerBuffer === "string" && isSpeffzLetter(next.cornerBuffer)) {
-          settings.setCornerBuffer(next.cornerBuffer);
-        }
-        if (typeof next.edgeBuffer === "string" && isSpeffzLetter(next.edgeBuffer)) {
-          settings.setEdgeBuffer(next.edgeBuffer);
-        }
-        if (typeof next.parityEdgeSwap === "string") {
-          const currentEdgeBuffer = useSettingsStore.getState().edgeBuffer;
-          if (isParityEdgeSwap(next.parityEdgeSwap, currentEdgeBuffer)) {
-            settings.setParityEdgeSwap(next.parityEdgeSwap);
-          }
-        }
-        if (typeof next.timerHoldDurationMs === "number") {
-          settings.setTimerHoldDurationMs(next.timerHoldDurationMs);
-        }
-        if (typeof next.timerMultiPhase === "boolean") {
-          settings.setTimerMultiPhase(next.timerMultiPhase);
-        }
-        if (
-          typeof next.flashcardOrder === "string" &&
-          isFlashcardOrder(next.flashcardOrder)
-        ) {
-          settings.setFlashcardOrder(next.flashcardOrder);
-        }
-        if (
-          typeof next.memoTrainingMode === "string" &&
-          isMemoTrainingMode(next.memoTrainingMode)
-        ) {
-          settings.setMemoTrainingMode(next.memoTrainingMode);
-        }
-        if (typeof next.colorScheme === "string" && isColorScheme(next.colorScheme)) {
-          settings.setColorScheme(next.colorScheme);
-        }
-      }
-
-      await db.transaction("rw", db.tables, async () => {
-        if (parsed.memoPairs) {
-          await db.memoPairs.clear();
-          await db.memoPairs.bulkAdd(
-            parsed.memoPairs
-              .map(normalizeMemoPairRecord)
-              .filter((pair) => pair.id.length > 0),
-          );
-        }
-        if (parsed.algorithms) {
-          await db.algorithms.clear();
-          await db.algorithms.bulkAdd(parsed.algorithms as never);
-        }
-        if (parsed.solves) {
-          await db.solves.clear();
-          await db.solves.bulkAdd(parsed.solves as never);
-        }
-        if (parsed.sessions) {
-          await db.sessions.clear();
-          await db.sessions.bulkAdd(parsed.sessions as never);
-        }
-        if (parsed.subsets) {
-          await db.subsets.clear();
-          await db.subsets.bulkAdd(parsed.subsets as never);
-        }
-        if (parsed.memoReviews) {
-          await db.memoReviews.clear();
-          await db.memoReviews.bulkAdd(
-            parsed.memoReviews.map(normalizeMemoReviewEvent),
-          );
-        } else if (parsed.memoPairs) {
-          await db.memoReviews.clear();
-        }
-      });
+      await importLocalBackup(await file.text());
       toast.success("Imported local data");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Import failed");
@@ -402,33 +295,6 @@ export function SettingsPage() {
       </Card>
     </div>
   );
-}
-
-function pickSettings(state: ReturnType<typeof useSettingsStore.getState>) {
-  const {
-    theme,
-    primaryMethod,
-    cornerBuffer,
-    edgeBuffer,
-    parityEdgeSwap,
-    timerHoldDurationMs,
-    timerMultiPhase,
-    flashcardOrder,
-    memoTrainingMode,
-    colorScheme,
-  } = state;
-  return {
-    theme,
-    primaryMethod,
-    cornerBuffer,
-    edgeBuffer,
-    parityEdgeSwap,
-    timerHoldDurationMs,
-    timerMultiPhase,
-    flashcardOrder,
-    memoTrainingMode,
-    colorScheme,
-  };
 }
 
 function Field({

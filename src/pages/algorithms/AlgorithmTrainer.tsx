@@ -6,6 +6,7 @@ import {
   Eye,
   LoaderCircle,
   Undo2,
+  XCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
@@ -25,6 +26,7 @@ import {
   applyHintReview,
   deleteAlgorithmSolve,
   getOrCreateAlgorithmSession,
+  markAlgorithmAttemptFailed,
   recordAlgorithmAttempt,
   recordHintedAttempt,
 } from "@/lib/algorithms/algorithm-training";
@@ -71,12 +73,17 @@ const TIMER_STATE_SURFACE_CLASS: Record<AlgorithmTimerState, string> = {
 const SESSION_GRID =
   "grid grid-cols-[1.5rem_4.5rem_minmax(0,1fr)] items-center gap-1";
 
+type AlgorithmOutcome = "success" | "fail" | "revealed";
+
 interface LastResult {
+  algorithmId: string;
   target: string;
   algorithm: string;
   timeMs: number;
   isNewBest: boolean;
   hintUsed: boolean;
+  outcome: AlgorithmOutcome;
+  solveId?: number;
 }
 
 export function AlgorithmTrainer() {
@@ -325,11 +332,13 @@ export function AlgorithmTrainer() {
       // Show the finished time immediately, like the timer page, and keep it
       // visible until the next timed attempt starts.
       setLastResult({
+        algorithmId,
         target,
         algorithm,
         timeMs: elapsedMs,
         isNewBest: false,
         hintUsed: wasRevealed,
+        outcome: wasRevealed ? "revealed" : "success",
       });
 
       // Capture values before any state changes
@@ -337,24 +346,30 @@ export function AlgorithmTrainer() {
 
       sessionPromise.then((session) => {
         if (wasRevealed) {
-          recordHintedAttempt(algorithmId, session, elapsedMs).then(() => {
+          recordHintedAttempt(algorithmId, session, elapsedMs).then((solveId) => {
             setLastResult({
+              algorithmId,
               target,
               algorithm,
               timeMs: elapsedMs,
               isNewBest: false,
               hintUsed: true,
+              outcome: "revealed",
+              solveId: solveId ?? undefined,
             });
             advance();
           });
         } else {
           recordAlgorithmAttempt(algorithmId, session, elapsedMs).then((outcome) => {
             setLastResult({
+              algorithmId,
               target,
               algorithm,
               timeMs: elapsedMs,
               isNewBest: outcome?.isNewBest ?? false,
               hintUsed: false,
+              outcome: "success",
+              solveId: outcome?.solveId,
             });
             advance();
           });
@@ -369,13 +384,36 @@ export function AlgorithmTrainer() {
   const recordHint = useCallback(async (): Promise<boolean> => {
     if (!activeAlgorithm) return false;
     try {
-      await applyHintReview(activeAlgorithm.id);
+      const session = await ensureSessionId();
+      await applyHintReview(activeAlgorithm.id, session);
       return true;
     } catch {
       toast.error("Could not record the hint.");
       return false;
     }
-  }, [activeAlgorithm]);
+  }, [activeAlgorithm, ensureSessionId]);
+
+  const markLastAttemptFailed = useCallback(async () => {
+    if (
+      !lastResult ||
+      lastResult.outcome !== "success" ||
+      lastResult.solveId === undefined
+    ) {
+      return;
+    }
+    const solveId = lastResult.solveId;
+    try {
+      await markAlgorithmAttemptFailed(solveId);
+      setLastResult((current) =>
+        current?.solveId === solveId
+          ? { ...current, outcome: "fail", isNewBest: false }
+          : current,
+      );
+      toast.success("Marked attempt as failed.");
+    } catch {
+      toast.error("Could not mark the attempt as failed.");
+    }
+  }, [lastResult]);
 
   const stopTimerIfRunning = useCallback(() => {
     if (phaseRef.current === "running" && runStartedAtRef.current !== null) {
@@ -455,6 +493,9 @@ export function AlgorithmTrainer() {
   const hideLastMoveRef = useRef(hideLastMove);
   hideLastMoveRef.current = hideLastMove;
 
+  const markLastAttemptFailedRef = useRef(markLastAttemptFailed);
+  markLastAttemptFailedRef.current = markLastAttemptFailed;
+
   useEffect(() => {
     // Space is reserved for the timer on this page, including when a trainer
     // button has focus (which would otherwise scroll or activate the button).
@@ -522,6 +563,12 @@ export function AlgorithmTrainer() {
       if (event.repeat) return;
       if (isBlockedShortcutTarget(event.target)) return;
       if (event.key === "Shift") return;
+
+      if (event.key.toLowerCase() === "f") {
+        event.preventDefault();
+        markLastAttemptFailedRef.current();
+        return;
+      }
 
       if (event.key === "Escape") {
         event.preventDefault();
@@ -810,6 +857,28 @@ export function AlgorithmTrainer() {
                         Hint used
                       </span>
                     )}
+                    {lastResult.outcome === "fail" && (
+                      <span className="inline-block rounded-full border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-xs font-medium uppercase tracking-wide text-destructive">
+                        Failed
+                      </span>
+                    )}
+                    {lastResult.outcome === "success" &&
+                      lastResult.solveId !== undefined && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-6 px-2 text-xs"
+                          aria-label="Mark failed"
+                          onClick={(event) => {
+                            event.currentTarget.blur();
+                            void markLastAttemptFailed();
+                          }}
+                        >
+                          <XCircle className="size-3.5" />
+                          Mark failed
+                        </Button>
+                      )}
                   </>
                 )}
               </div>

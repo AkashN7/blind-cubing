@@ -50,6 +50,38 @@ function finiteNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
+function nonNegativeNumber(value: unknown): number | undefined {
+  const number = finiteNumber(value);
+  return number !== undefined && number >= 0 ? number : undefined;
+}
+
+function normalizeMemoResetAt(
+  value: unknown,
+): Partial<Record<MemoTrainingMode, number>> | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const record = value as Record<string, unknown>;
+  const resetAt: Partial<Record<MemoTrainingMode, number>> = {};
+  for (const mode of MEMO_TRAINING_MODES) {
+    const timestamp = finiteNumber(record[mode]);
+    if (timestamp !== undefined) resetAt[mode] = timestamp;
+  }
+  return Object.keys(resetAt).length > 0 ? resetAt : undefined;
+}
+
+export function withMemoResetAt(
+  pair: Pick<MemoPair, "resetAt">,
+  modes: readonly MemoTrainingMode[],
+  timestamp: number,
+): Partial<Record<MemoTrainingMode, number>> {
+  const resetAt = normalizeMemoResetAt(pair.resetAt) ?? {};
+  if (Number.isFinite(timestamp)) {
+    for (const mode of modes) {
+      resetAt[mode] = timestamp;
+    }
+  }
+  return resetAt;
+}
+
 export function createEmptyMemoProgress(): MemoTrainingProgress {
   return {
     status: "new",
@@ -215,6 +247,7 @@ export function normalizeMemoPairRecord(value: unknown): MemoPair {
       "pair-to-word": resolveMemoProgress(source, "pair-to-word"),
       "word-to-pair": resolveMemoProgress(source, "word-to-pair"),
     },
+    resetAt: normalizeMemoResetAt(record.resetAt),
   };
 }
 
@@ -224,5 +257,18 @@ export function normalizeMemoReviewEvent(value: unknown): MemoReviewEvent {
   return {
     ...(record as Omit<MemoReviewEvent, "mode">),
     mode: isMemoTrainingMode(record.mode) ? record.mode : "pair-to-word",
+    elapsedMs: nonNegativeNumber(record.elapsedMs),
+    intervalBefore: nonNegativeNumber(record.intervalBefore),
+    scheduledIntervalDays: nonNegativeNumber(record.scheduledIntervalDays),
+    easeBefore: finiteNumber(record.easeBefore),
+    repetitionsBefore: nonNegativeNumber(record.repetitionsBefore),
+    statusBefore: isReviewStatus(record.statusBefore)
+      ? record.statusBefore
+      : undefined,
+    sessionId: readString(record.sessionId),
+    subsetId: readString(record.subsetId),
+    orderIndex: nonNegativeNumber(record.orderIndex),
+    answer: readString(record.answer),
+    wordSnapshot: readString(record.wordSnapshot),
   };
 }

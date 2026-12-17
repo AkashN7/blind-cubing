@@ -8,8 +8,15 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ScrambleTrainer } from "./ScrambleTrainer";
 
-const { buildTarget, verifyTarget, settings, target, verifiedResult } =
-  vi.hoisted(() => {
+const {
+  buildTarget,
+  verifyTarget,
+  settings,
+  target,
+  verifiedResult,
+  recordAttemptMock,
+  toastErrorMock,
+} = vi.hoisted(() => {
     const target = {
       edges: ["J", "V", "T", "B", "A", "D"],
       corners: ["B", "A", "D", "K", "W", "Q"],
@@ -95,6 +102,8 @@ const { buildTarget, verifyTarget, settings, target, verifiedResult } =
       },
       target,
       verifiedResult,
+      recordAttemptMock: vi.fn(),
+      toastErrorMock: vi.fn(),
     };
   });
 
@@ -116,6 +125,16 @@ vi.mock("@/lib/verification/verifier", () => ({
   verifyMemoTarget: verifyTarget,
 }));
 
+vi.mock("@/lib/cube/scramble-attempts", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/cube/scramble-attempts")>();
+  return { ...actual, recordScrambleAttempt: recordAttemptMock };
+});
+
+vi.mock("sonner", () => ({
+  toast: { error: toastErrorMock },
+}));
+
 vi.mock("@/lib/cube/wca-scramble", () => ({
   generateScramble: async () => "R U L D",
 }));
@@ -135,6 +154,9 @@ describe("ScrambleTrainer", () => {
     buildTarget.mockResolvedValue(target);
     verifyTarget.mockReset();
     verifyTarget.mockReturnValue(verifiedResult);
+    recordAttemptMock.mockReset();
+    recordAttemptMock.mockResolvedValue(1);
+    toastErrorMock.mockReset();
   });
 
   it("shows settings-driven context without page-level selectors", async () => {
@@ -321,5 +343,121 @@ describe("ScrambleTrainer", () => {
         .disabled,
     ).toBe(true);
     expect(buildTarget).not.toHaveBeenCalled();
+  });
+
+  it("records one attempt per unique verification submission", async () => {
+    render(<ScrambleTrainer />);
+
+    await screen.findByText("R U L D");
+    const verify = screen.getByRole("button", { name: /Verify memo/i });
+    await waitFor(() => expect((verify as HTMLButtonElement).disabled).toBe(false));
+
+    fireEvent.change(screen.getByLabelText("Edge memo"), {
+      target: { value: "JV TB AD" },
+    });
+    fireEvent.change(screen.getByLabelText("Corner memo"), {
+      target: { value: "BA DK WQ" },
+    });
+    fireEvent.change(screen.getByLabelText("Edge flips"), {
+      target: { value: "A" },
+    });
+    fireEvent.change(screen.getByLabelText("Corner twists"), {
+      target: { value: "V ccw" },
+    });
+
+    fireEvent.click(verify);
+    await waitFor(() => expect(recordAttemptMock).toHaveBeenCalledTimes(1));
+    expect(recordAttemptMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        timestamp: expect.any(Number),
+        scramble: "R U L D",
+        method: "3style",
+        buffers: { corner: "C", edge: "C", parityEdgeSwap: "B" },
+        edgesInput: "JV TB AD",
+        cornersInput: "BA DK WQ",
+        flipsInput: "A",
+        twistsInput: "V ccw",
+        result: {
+          edges: true,
+          corners: true,
+          flips: true,
+          twists: true,
+          parity: true,
+        },
+        valid: true,
+        errorTypes: [],
+        elapsedMs: expect.any(Number),
+        solutionShown: false,
+      }),
+    );
+
+    fireEvent.click(verify);
+    expect(recordAttemptMock).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(screen.getByLabelText("Edge memo"), {
+      target: { value: "J" },
+    });
+    verifyTarget.mockReturnValueOnce({
+      ...verifiedResult,
+      valid: false,
+      sections: {
+        ...verifiedResult.sections,
+        edges: {
+          ...verifiedResult.sections.edges,
+          valid: false,
+          message: "At position 1, expected J but got D.",
+          actual: ["D"],
+        },
+      },
+    });
+    fireEvent.click(verify);
+    await waitFor(() => expect(recordAttemptMock).toHaveBeenCalledTimes(2));
+    expect(recordAttemptMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        edgesInput: "J",
+        valid: false,
+        errorTypes: ["wrong_target"],
+        result: {
+          edges: false,
+          corners: true,
+          flips: true,
+          twists: true,
+          parity: false,
+        },
+      }),
+    );
+  });
+
+  it("reports recording failures without breaking verification feedback", async () => {
+    recordAttemptMock.mockRejectedValueOnce(new Error("storage failed"));
+
+    render(<ScrambleTrainer />);
+
+    await screen.findByText("R U L D");
+    const verify = screen.getByRole("button", { name: /Verify memo/i });
+    await waitFor(() => expect((verify as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.change(screen.getByLabelText("Edge memo"), {
+      target: { value: "JV TB AD" },
+    });
+    fireEvent.change(screen.getByLabelText("Corner memo"), {
+      target: { value: "BA DK WQ" },
+    });
+    fireEvent.change(screen.getByLabelText("Edge flips"), {
+      target: { value: "A" },
+    });
+    fireEvent.change(screen.getByLabelText("Corner twists"), {
+      target: { value: "V ccw" },
+    });
+
+    fireEvent.click(verify);
+
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith(
+        "Could not record this scramble attempt.",
+      ),
+    );
+    expect(
+      screen.getByRole("img", { name: "Edges: Memo path matches." }),
+    ).toBeTruthy();
   });
 });

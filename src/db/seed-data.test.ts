@@ -118,11 +118,50 @@ describe("ensureSeedData", () => {
       source: "typed",
     });
     await db.solves.add(buildSolve({ id: 1 }));
+    await db.scrambleAttempts.add({
+      timestamp: 10,
+      scramble: "R U R'",
+      method: "3style",
+      buffers: { corner: "C", edge: "C", parityEdgeSwap: "UF" },
+      edgesInput: "",
+      cornersInput: "",
+      flipsInput: "",
+      twistsInput: "",
+      result: {
+        edges: true,
+        corners: true,
+        flips: true,
+        twists: true,
+        parity: true,
+      },
+      valid: true,
+      errorTypes: [],
+      solutionShown: false,
+    });
+    await db.cubieAttempts.add({
+      timestamp: 10,
+      mode: "both",
+      pieceType: "edge",
+      markedSticker: "A",
+      correctAnswer: "B",
+      userAnswer: "B",
+      correct: true,
+    });
+    await db.goals.add({
+      id: "goal-1",
+      title: "Sub 60",
+      metric: "single",
+      targetValue: 60000,
+      createdAt: 10,
+    });
 
     await resetAllUserData();
 
     expect(await db.memoReviews.count()).toBe(0);
     expect(await db.solves.count()).toBe(0);
+    expect(await db.scrambleAttempts.count()).toBe(0);
+    expect(await db.cubieAttempts.count()).toBe(0);
+    expect(await db.goals.count()).toBe(0);
     expect(await db.memoPairs.count()).toBe(552);
   });
 

@@ -20,6 +20,13 @@ export async function recordMemoReview(
   correct: boolean,
   source: MemoReviewSource,
   now = Date.now(),
+  meta?: {
+    elapsedMs?: number;
+    subsetId?: string | null;
+    sessionId?: string;
+    orderIndex?: number;
+    answer?: string;
+  },
 ): Promise<MemoReviewOutcome> {
   return db.transaction("rw", db.memoPairs, db.memoReviews, async () => {
     const pair = await db.memoPairs.get(pairId);
@@ -28,6 +35,20 @@ export async function recordMemoReview(
     }
 
     const progress = resolveMemoProgress(pair, mode);
+    const scheduledIntervalDays =
+      progress.lastReviewed !== undefined && progress.nextReviewAt !== undefined
+        ? (progress.nextReviewAt - progress.lastReviewed) / 86_400_000
+        : undefined;
+    const elapsedMs =
+      meta?.elapsedMs !== undefined &&
+      Number.isFinite(meta.elapsedMs) &&
+      meta.elapsedMs >= 0
+        ? meta.elapsedMs
+        : undefined;
+    const answer =
+      source === "typed" && typeof meta?.answer === "string"
+        ? meta.answer
+        : undefined;
     const review = calculateMemoReview(
       progress.interval,
       progress.easeFactor,
@@ -58,6 +79,17 @@ export async function recordMemoReview(
       timestamp: now,
       correct,
       source,
+      elapsedMs,
+      intervalBefore: progress.interval,
+      scheduledIntervalDays,
+      easeBefore: progress.easeFactor,
+      repetitionsBefore: progress.repetitions,
+      statusBefore: progress.status,
+      sessionId: meta?.sessionId,
+      subsetId: meta?.subsetId ?? undefined,
+      orderIndex: meta?.orderIndex,
+      answer,
+      wordSnapshot: pair.word,
     });
 
     return { review, correctCount, incorrectCount };

@@ -7,6 +7,7 @@ import {
   normalizeMemoReviewEvent,
   resetMemoProgressForMode,
   resolveMemoProgress,
+  withMemoResetAt,
 } from "./memo-progress";
 
 describe("memo progress", () => {
@@ -180,5 +181,111 @@ describe("memo progress", () => {
     expect(memoPairSupportsMode({ word: "" }, "pair-to-word")).toBe(true);
     expect(memoPairSupportsMode({ word: "Apple" }, "word-to-pair")).toBe(true);
     expect(memoPairSupportsMode({ word: "   " }, "word-to-pair")).toBe(false);
+  });
+
+  it("preserves valid resetAt epochs and drops invalid ones when normalizing a pair", () => {
+    const pair = normalizeMemoPairRecord({
+      id: "AB",
+      word: "Apple",
+      resetAt: {
+        "pair-to-word": 123,
+        "word-to-pair": "bad",
+      },
+    });
+
+    expect(pair.resetAt).toEqual({ "pair-to-word": 123 });
+    expect(
+      normalizeMemoPairRecord({ id: "AB", word: "Apple", resetAt: "bad" })
+        .resetAt,
+    ).toBeUndefined();
+  });
+
+  it("merges resetAt timestamps for selected modes without mutating the pair", () => {
+    const pair = normalizeMemoPairRecord({
+      id: "AB",
+      word: "Apple",
+      resetAt: { "pair-to-word": 100, "word-to-pair": 50 },
+    });
+
+    expect(withMemoResetAt(pair, ["pair-to-word"], 200)).toEqual({
+      "pair-to-word": 200,
+      "word-to-pair": 50,
+    });
+    expect(withMemoResetAt(pair, ["pair-to-word", "word-to-pair"], 300)).toEqual({
+      "pair-to-word": 300,
+      "word-to-pair": 300,
+    });
+    expect(pair.resetAt).toEqual({
+      "pair-to-word": 100,
+      "word-to-pair": 50,
+    });
+  });
+
+  it("preserves valid capture fields on review events and drops invalid ones", () => {
+    const event = normalizeMemoReviewEvent({
+      id: 7,
+      pairId: "AB",
+      mode: "word-to-pair",
+      timestamp: 100,
+      correct: true,
+      source: "typed",
+      elapsedMs: 1250,
+      intervalBefore: 6,
+      scheduledIntervalDays: 6,
+      easeBefore: 2.6,
+      repetitionsBefore: 3,
+      statusBefore: "reviewing",
+      sessionId: "session-1",
+      subsetId: "subset-1",
+      orderIndex: 2,
+      answer: "AB",
+      wordSnapshot: "Apple",
+    });
+
+    expect(event).toMatchObject({
+      mode: "word-to-pair",
+      elapsedMs: 1250,
+      intervalBefore: 6,
+      scheduledIntervalDays: 6,
+      easeBefore: 2.6,
+      repetitionsBefore: 3,
+      statusBefore: "reviewing",
+      sessionId: "session-1",
+      subsetId: "subset-1",
+      orderIndex: 2,
+      answer: "AB",
+      wordSnapshot: "Apple",
+    });
+
+    const sanitized = normalizeMemoReviewEvent({
+      pairId: "AB",
+      mode: "pair-to-word",
+      timestamp: 100,
+      correct: false,
+      source: "reveal",
+      elapsedMs: -1,
+      intervalBefore: "nope",
+      scheduledIntervalDays: Number.NaN,
+      easeBefore: Number.POSITIVE_INFINITY,
+      repetitionsBefore: -2,
+      statusBefore: "bogus",
+      sessionId: 42,
+      subsetId: "subset-1",
+      orderIndex: -1,
+      answer: 123,
+      wordSnapshot: "Apple",
+    });
+
+    expect(sanitized.elapsedMs).toBeUndefined();
+    expect(sanitized.intervalBefore).toBeUndefined();
+    expect(sanitized.scheduledIntervalDays).toBeUndefined();
+    expect(sanitized.easeBefore).toBeUndefined();
+    expect(sanitized.repetitionsBefore).toBeUndefined();
+    expect(sanitized.statusBefore).toBeUndefined();
+    expect(sanitized.sessionId).toBeUndefined();
+    expect(sanitized.subsetId).toBe("subset-1");
+    expect(sanitized.orderIndex).toBeUndefined();
+    expect(sanitized.answer).toBeUndefined();
+    expect(sanitized.wordSnapshot).toBe("Apple");
   });
 });

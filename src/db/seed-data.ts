@@ -279,6 +279,9 @@ export async function resetAllUserData(): Promise<void> {
       db.sessions.clear(),
       db.subsets.clear(),
       db.memoReviews.clear(),
+      db.scrambleAttempts.clear(),
+      db.cubieAttempts.clear(),
+      db.goals.clear(),
       db.meta.clear(),
     ]);
   });
