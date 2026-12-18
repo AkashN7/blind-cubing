@@ -3,8 +3,11 @@ import {
   applyPenaltyToTime,
   calculateAo5,
   calculateAo12,
+  calculateAo50,
   calculateAo100,
   calculateAverageOfN,
+  calculateBestRollingAverage,
+  calculateMeanOf3,
   formatDuration,
   summarizeTimerStats,
 } from "./solve-stats";
@@ -34,6 +37,82 @@ describe("timer stats helpers", () => {
     expect(calculateAo12(ao12Values)).toBeCloseTo(1206, 0);
     expect(calculateAo100(ao100Values)).toBeCloseTo(1495, 0);
     expect(calculateAo100(ao100Values.slice(1))).toBeNull();
+  });
+
+  it("computes ao50 and mean of 3", () => {
+    const ao50Values = Array.from(
+      { length: 50 },
+      (_, index) => 1000 + index * 10,
+    );
+
+    expect(calculateAo50(ao50Values)).toBeCloseTo(1245, 0);
+    expect(calculateAo50(ao50Values.slice(1))).toBeNull();
+
+    expect(calculateMeanOf3([1000, 2000, 3000])).toBe(2000);
+    expect(calculateMeanOf3([1000, 2000, 3000, 4000])).toBe(3000);
+    expect(calculateMeanOf3([1000, 2000])).toBeNull();
+  });
+
+  it("returns an infinite mean of 3 when the latest window has a DNF", () => {
+    expect(
+      calculateMeanOf3([1000, 2000, Number.POSITIVE_INFINITY]),
+    ).toBe(Number.POSITIVE_INFINITY);
+    expect(calculateMeanOf3([1000, 2000, Number.NaN])).toBe(
+      Number.POSITIVE_INFINITY,
+    );
+  });
+
+  it("finds the best finite rolling average and its ending index", () => {
+    const times = [1000, 2000, 3000, Number.POSITIVE_INFINITY, 2500];
+
+    expect(calculateBestRollingAverage(times, 3, "mean")).toEqual({
+      value: 2000,
+      endIndex: 2,
+    });
+    expect(calculateBestRollingAverage(times, 3)).toEqual({
+      value: 2000,
+      endIndex: 2,
+    });
+  });
+
+  it("skips infinite mean windows but trims one DNF in WCA mode", () => {
+    const times = [1000, 2000, Number.POSITIVE_INFINITY, 1500, 1600];
+
+    expect(calculateBestRollingAverage(times, 3, "mean")).toEqual({
+      value: Number.POSITIVE_INFINITY,
+      endIndex: 2,
+    });
+    expect(calculateBestRollingAverage(times, 3, "wca")).toEqual({
+      value: 1600,
+      endIndex: 4,
+    });
+  });
+
+  it("returns infinity at the first window when no finite window exists", () => {
+    expect(
+      calculateBestRollingAverage(
+        [
+          Number.POSITIVE_INFINITY,
+          Number.POSITIVE_INFINITY,
+          Number.POSITIVE_INFINITY,
+        ],
+        3,
+        "mean",
+      ),
+    ).toEqual({
+      value: Number.POSITIVE_INFINITY,
+      endIndex: 2,
+    });
+  });
+
+  it("supports mean mode for small windows and rejects invalid windows", () => {
+    expect(calculateBestRollingAverage([5000, 3000, 4000, 2000], 2, "mean")).toEqual({
+      value: 3000,
+      endIndex: 3,
+    });
+    expect(calculateBestRollingAverage([1000, 2000, 3000], 2)).toBeNull();
+    expect(calculateBestRollingAverage([1000, 2000], 3)).toBeNull();
+    expect(calculateBestRollingAverage([1000, 2000, 3000], 0)).toBeNull();
   });
 
   it("uses the most recent window instead of the best sorted window", () => {

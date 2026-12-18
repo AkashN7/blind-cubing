@@ -94,7 +94,13 @@ export function MemoTab({
   );
   const statusRows = buildMemoStatusBreakdown(data.memoPairs, mode);
   const activity = buildMemoActivity(data.memoReviews, range, now, mode);
-  const due = buildMemoDueForecast(data.memoPairs, now, 14, mode);
+  const due = buildMemoDueForecast(
+    data.memoPairs,
+    mode,
+    now,
+    14,
+    data.memoReviews,
+  );
   const coverage = buildMemoCoverage(
     data.memoPairs,
     cornerBuffer,

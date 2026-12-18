@@ -4,17 +4,29 @@ import type {
   MemoReviewEvent,
   MemoTrainingMode,
   MemoTrainingProgress,
+  Session,
 } from "@/db/database";
 import {
+  analyzeMemoLapsesAndAdherence,
+  analyzeMemoSittingFatigue,
   buildMemoActivity,
   buildMemoCoverage,
+  buildMemoDirectionAsymmetry,
   buildMemoDueForecast,
   buildMemoMostMissed,
+  buildMemoPairMatrix,
   buildMemoPairRows,
+  buildMemoReviewRows,
   buildMemoStatusBreakdown,
+  buildRetentionByInterval,
+  filterMemoEventsByResetEpoch,
+  findMostImprovedPairs,
   memoReviewSourceLabel,
+  rankWeakMemoPairs,
+  summarizeMemoLatencyAndEfficiency,
   summarizeMemoReviews,
   summarizeMemoSnapshot,
+  summarizeTrueVsAssistedRetention,
 } from "./memo-analytics";
 
 const now = new Date(2026, 9, 26, 12, 0).getTime();
@@ -58,8 +70,17 @@ function review(
   correct: boolean,
   mode: MemoTrainingMode = "pair-to-word",
   source: MemoReviewEvent["source"] = "typed",
+  extra: Partial<MemoReviewEvent> = {},
 ): MemoReviewEvent {
-  return { id, pairId, mode, timestamp, correct, source };
+  return {
+    id,
+    pairId,
+    mode,
+    timestamp,
+    correct,
+    source,
+    ...extra,
+  };
 }
 
 describe("memo analytics", () => {
@@ -214,9 +235,9 @@ describe("memo analytics", () => {
     ];
     const forecast = buildMemoDueForecast(
       pairs,
+      "pair-to-word",
       now,
       14,
-      "pair-to-word",
     );
     expect(forecast.overdue).toBe(1);
     expect(forecast.days).toHaveLength(14);
@@ -226,14 +247,25 @@ describe("memo analytics", () => {
 
     const wordForecast = buildMemoDueForecast(
       pairs,
+      "word-to-pair",
       now,
       14,
-      "word-to-pair",
     );
     expect(wordForecast.overdue).toBe(0);
     expect(
       wordForecast.days.reduce((sum, day) => sum + day.count, 0),
     ).toBe(1);
+  });
+
+  it("counts a pair due exactly now as overdue without also forecasting it today", () => {
+    const pairs = [
+      pair("AB", { "pair-to-word": { nextReviewAt: now } }),
+    ];
+    const forecast = buildMemoDueForecast(pairs, "pair-to-word", now, 3);
+
+    expect(forecast.overdue).toBe(1);
+    expect(forecast.days[0].count).toBe(0);
+    expect(forecast.backlogVsCapacity.backlogCount).toBe(1);
   });
 
   it("builds pair rows, coverage, and most-missed rankings per direction", () => {
@@ -323,5 +355,666 @@ describe("memo analytics", () => {
       buildMemoMostMissed(pairs).map((row) => row.pair.id),
     ).toEqual(["AC", "AB"]);
     expect(memoReviewSourceLabel("reveal")).toBe("Revealed");
+  });
+});
+
+describe("memo analytics extensions", () => {
+  it("filters memo events by reset epoch per direction and can include pre-reset history", () => {
+    const resetPairToWord = now - 5 * DAY_MS;
+    const resetWordToPair = now - 2 * DAY_MS;
+    const pairs = [
+      {
+        ...pair("AB"),
+        resetAt: {
+          "pair-to-word": resetPairToWord,
+          "word-to-pair": resetWordToPair,
+        },
+      },
+    ];
+    const events = [
+      review(1, "AB", now - 10 * DAY_MS, true),
+      review(2, "AB", now - 4 * DAY_MS, false),
+      review(3, "AB", now - DAY_MS, true),
+      review(4, "AB", now - 3 * DAY_MS, true, "word-to-pair"),
+      review(5, "AB", now - DAY_MS, true, "word-to-pair"),
+    ];
+
+    expect(
+      filterMemoEventsByResetEpoch(events, pairs, "pair-to-word").map(
+        (event) => event.id,
+      ),
+    ).toEqual([2, 3]);
+    expect(
+      filterMemoEventsByResetEpoch(events, pairs, "pair-to-word", true).map(
+        (event) => event.id,
+      ),
+    ).toEqual([1, 2, 3]);
+    expect(
+      filterMemoEventsByResetEpoch(events, pairs, "word-to-pair").map(
+        (event) => event.id,
+      ),
+    ).toEqual([5]);
+    expect(
+      filterMemoEventsByResetEpoch(events, pairs, "word-to-pair", true).map(
+        (event) => event.id,
+      ),
+    ).toEqual([4, 5]);
+  });
+
+  it("separates typed-only from all-review retention and never pools directions", () => {
+    const events = [
+      review(1, "AB", now - 10_000, true, "pair-to-word", "typed"),
+      review(2, "AB", now - 9_000, true, "pair-to-word", "typed"),
+      review(3, "AB", now - 8_000, false, "pair-to-word", "typed"),
+      review(4, "AB", now - 7_000, false, "pair-to-word", "reveal"),
+      review(5, "AB", now - 6_000, false, "pair-to-word", "reveal"),
+      review(6, "AB", now - 5_000, true, "word-to-pair", "typed"),
+    ];
+
+    const pairToWord = summarizeTrueVsAssistedRetention(
+      events,
+      "pair-to-word",
+    );
+    expect(pairToWord).toMatchObject({
+      typedAttempts: 3,
+      typedCorrect: 2,
+      totalAttempts: 5,
+      allCorrect: 2,
+      revealCount: 2,
+    });
+    expect(pairToWord.typedOnlyAccuracy).toBeCloseTo(2 / 3);
+    expect(pairToWord.allReviewAccuracy).toBeCloseTo(2 / 5);
+    expect(pairToWord.revealRate).toBeCloseTo(0.4);
+
+    const wordToPair = summarizeTrueVsAssistedRetention(events, "word-to-pair");
+    expect(wordToPair).toMatchObject({
+      typedAttempts: 1,
+      typedCorrect: 1,
+      totalAttempts: 1,
+      allCorrect: 1,
+      revealCount: 0,
+    });
+    expect(wordToPair.typedOnlyAccuracy).toBe(1);
+  });
+
+  it("builds an ordered 24x24 matrix where AB and BA stay distinct", () => {
+    const pairs = [pair("AB"), pair("BA"), pair("AC")];
+    const events = [
+      review(1, "AB", now - DAY_MS, true, "pair-to-word", "typed", {
+        elapsedMs: 1000,
+      }),
+      review(2, "BA", now - DAY_MS, false, "pair-to-word", "typed", {
+        elapsedMs: 2000,
+      }),
+      review(3, "AB", now - DAY_MS, false, "pair-to-word", "reveal", {
+        elapsedMs: 500,
+      }),
+      review(4, "BA", now - DAY_MS, true, "word-to-pair", "typed"),
+    ];
+
+    const matrix = buildMemoPairMatrix(pairs, events, "pair-to-word", now);
+    expect(matrix.cells).toHaveLength(24);
+    expect(matrix.cells[0]).toHaveLength(24);
+
+    const ab = matrix.cells[0][1];
+    const ba = matrix.cells[1][0];
+    expect(ab).toMatchObject({
+      first: "A",
+      second: "B",
+      pairId: "AB",
+      exists: true,
+      sameLetter: false,
+      attempts: 2,
+    });
+    expect(ba).toMatchObject({
+      first: "B",
+      second: "A",
+      pairId: "BA",
+      exists: true,
+      sameLetter: false,
+      attempts: 1,
+    });
+    expect(ab.typedAccuracy).toBe(1);
+    expect(ab.allAccuracy).toBe(0.5);
+    expect(ab.medianElapsedMs).toBe(1000);
+    expect(ab.leechScore).toBeGreaterThan(0);
+    expect(ba.typedAccuracy).toBe(0);
+    expect(ba.medianElapsedMs).toBe(2000);
+    expect(matrix.cells[0][0]).toMatchObject({
+      pairId: "AA",
+      sameLetter: true,
+      exists: false,
+    });
+
+    expect(matrix.firstLetterMarginals).toHaveLength(24);
+    expect(matrix.secondLetterMarginals).toHaveLength(24);
+    expect(
+      matrix.firstLetterMarginals.find((entry) => entry.letter === "A"),
+    ).toMatchObject({ attempts: 2, accuracy: 0.5 });
+    expect(
+      matrix.secondLetterMarginals.find((entry) => entry.letter === "A"),
+    ).toMatchObject({ attempts: 1, accuracy: 0 });
+  });
+
+  it("adds overdue age buckets and backlog vs capacity to the due forecast", () => {
+    const pairs = [
+      pair("AB", {
+        "pair-to-word": { nextReviewAt: now - 2 * 60 * 60 * 1000 },
+      }),
+      pair("AC", { "pair-to-word": { nextReviewAt: now - 2 * DAY_MS } }),
+      pair("AD", { "pair-to-word": { nextReviewAt: now - 5 * DAY_MS } }),
+      pair("AE", { "pair-to-word": { nextReviewAt: now - 10 * DAY_MS } }),
+      pair("AF", { "pair-to-word": { nextReviewAt: now + 2 * DAY_MS } }),
+    ];
+    const events = Array.from({ length: 28 }, (_, index) =>
+      review(
+        index + 1,
+        "AB",
+        now - 12 * DAY_MS + index * 60_000,
+        true,
+        "pair-to-word",
+      ),
+    );
+
+    const forecast = buildMemoDueForecast(
+      pairs,
+      "pair-to-word",
+      now,
+      14,
+      events,
+    );
+
+    expect(forecast.overdue).toBe(4);
+    expect(forecast.overdueAgeBuckets.map((bucket) => bucket.count)).toEqual([
+      1, 1, 1, 1,
+    ]);
+    expect(forecast.days).toHaveLength(14);
+    expect(forecast.backlogVsCapacity).toMatchObject({
+      backlogCount: 5,
+      recentDailyThroughput: 2,
+      capacityPerWeek: 14,
+    });
+    expect(forecast.backlogVsCapacity.daysToClear).toBeCloseTo(2.5);
+  });
+
+  it("computes per-pair direction asymmetry for typed accuracy and latency", () => {
+    const pairs = [pair("AB"), pair("AC")];
+    let id = 1;
+    const events: MemoReviewEvent[] = [
+      review(id++, "AB", now - 3_000, true, "pair-to-word", "typed", {
+        elapsedMs: 1000,
+      }),
+      review(id++, "AB", now - 2_000, true, "pair-to-word", "typed", {
+        elapsedMs: 1000,
+      }),
+      review(id++, "AB", now - 1_000, false, "pair-to-word", "typed", {
+        elapsedMs: 1000,
+      }),
+      review(id++, "AB", now - 3_000, true, "word-to-pair", "typed", {
+        elapsedMs: 2000,
+      }),
+      review(id++, "AB", now - 2_000, true, "word-to-pair", "typed", {
+        elapsedMs: 2000,
+      }),
+      review(id++, "AB", now - 1_000, true, "word-to-pair", "typed", {
+        elapsedMs: 2000,
+      }),
+      review(id++, "AC", now - 2_000, true, "pair-to-word", "typed"),
+      review(id++, "AC", now - 1_000, true, "pair-to-word", "typed"),
+      review(id++, "AC", now - 2_000, true, "word-to-pair", "typed"),
+      review(id++, "AC", now - 1_000, true, "word-to-pair", "typed"),
+    ];
+
+    const rows = buildMemoDirectionAsymmetry(pairs, events, 3);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].pairId).toBe("AB");
+    expect(rows[0].accuracyGapPoints).toBeCloseTo((2 / 3 - 1) * 100);
+    expect(rows[0].latencyGapMs).toBe(-1000);
+  });
+
+  it("ranks weak pairs with recency decay and finds most-improved pairs", () => {
+    const pairs = [
+      pair("AB", {
+        "pair-to-word": {
+          status: "learning",
+          nextReviewAt: now - 5 * DAY_MS,
+        },
+      }),
+      pair("AC", {
+        "pair-to-word": {
+          status: "learning",
+          nextReviewAt: now - 5 * DAY_MS,
+        },
+      }),
+      pair("AD", { "pair-to-word": { status: "mastered" } }),
+      pair("AE"),
+    ];
+    const events = [
+      review(1, "AB", now - DAY_MS, false),
+      review(2, "AB", now - 2 * DAY_MS, false),
+      review(3, "AB", now - 3 * DAY_MS, false),
+      review(4, "AC", now - 60 * DAY_MS, false),
+      review(5, "AC", now - 61 * DAY_MS, false),
+      review(6, "AC", now - 62 * DAY_MS, false),
+      review(7, "AD", now - DAY_MS, true),
+      review(8, "AD", now - 2 * DAY_MS, true),
+      review(9, "AD", now - 3 * DAY_MS, true),
+      review(10, "AE", now - DAY_MS, false),
+      review(11, "AE", now - 2 * DAY_MS, false),
+    ];
+
+    const ranked = rankWeakMemoPairs(pairs, events, "pair-to-word", now);
+    expect(ranked.map((row) => row.pair.id)).toEqual(["AB", "AC", "AD"]);
+    expect(ranked[0].leechScore).toBeGreaterThan(ranked[1].leechScore);
+    expect(ranked[1].leechScore).toBeGreaterThan(ranked[2].leechScore);
+    expect(ranked[0].overdueDays).toBeCloseTo(5);
+
+    const resetPairs = [
+      {
+        ...pair("AB"),
+        resetAt: { "pair-to-word": now - 2 * DAY_MS },
+      },
+    ];
+    const resetEvents = [
+      review(1, "AB", now - 5 * DAY_MS, false),
+      review(2, "AB", now - DAY_MS, false),
+    ];
+    expect(
+      rankWeakMemoPairs(resetPairs, resetEvents, "pair-to-word", now, {
+        minAttempts: 1,
+      }).map((row) => row.attempts),
+    ).toEqual([1]);
+    expect(
+      rankWeakMemoPairs(resetPairs, resetEvents, "pair-to-word", now, {
+        minAttempts: 1,
+        includePreReset: true,
+      }).map((row) => row.attempts),
+    ).toEqual([2]);
+
+    const improvedPairs = [pair("AB"), pair("BA")];
+    const improvedEvents = [
+      review(1, "AB", now - 20 * DAY_MS, true, "pair-to-word", "typed", {
+        elapsedMs: 2000,
+      }),
+      review(
+        2,
+        "AB",
+        now - 20 * DAY_MS + 1,
+        false,
+        "pair-to-word",
+        "typed",
+        { elapsedMs: 2000 },
+      ),
+      review(
+        3,
+        "AB",
+        now - 20 * DAY_MS + 2,
+        false,
+        "pair-to-word",
+        "typed",
+        { elapsedMs: 2000 },
+      ),
+      review(4, "AB", now - 5 * DAY_MS, true, "pair-to-word", "typed", {
+        elapsedMs: 1000,
+      }),
+      review(
+        5,
+        "AB",
+        now - 5 * DAY_MS + 1,
+        true,
+        "pair-to-word",
+        "typed",
+        { elapsedMs: 1000 },
+      ),
+      review(
+        6,
+        "AB",
+        now - 5 * DAY_MS + 2,
+        true,
+        "pair-to-word",
+        "typed",
+        { elapsedMs: 1000 },
+      ),
+      review(7, "BA", now - 20 * DAY_MS, true, "pair-to-word", "typed", {
+        elapsedMs: 1000,
+      }),
+      review(
+        8,
+        "BA",
+        now - 20 * DAY_MS + 1,
+        true,
+        "pair-to-word",
+        "typed",
+        { elapsedMs: 1000 },
+      ),
+      review(
+        9,
+        "BA",
+        now - 20 * DAY_MS + 2,
+        true,
+        "pair-to-word",
+        "typed",
+        { elapsedMs: 1000 },
+      ),
+      review(10, "BA", now - 5 * DAY_MS, false, "pair-to-word", "typed", {
+        elapsedMs: 2000,
+      }),
+      review(
+        11,
+        "BA",
+        now - 5 * DAY_MS + 1,
+        false,
+        "pair-to-word",
+        "typed",
+        { elapsedMs: 2000 },
+      ),
+      review(
+        12,
+        "BA",
+        now - 5 * DAY_MS + 2,
+        false,
+        "pair-to-word",
+        "typed",
+        { elapsedMs: 2000 },
+      ),
+    ];
+
+    const improved = findMostImprovedPairs(
+      improvedPairs,
+      improvedEvents,
+      "pair-to-word",
+      now,
+    );
+    expect(improved.map((row) => row.pair.id)).toEqual(["AB"]);
+    expect(improved[0].accuracyGainPoints).toBeCloseTo((1 - 1 / 3) * 100);
+    expect(improved[0].latencyGainMs).toBe(1000);
+  });
+
+  it("buckets retention by captured interval and reports coverage", () => {
+    const events: MemoReviewEvent[] = [];
+    let id = 1;
+    for (let index = 0; index < 30; index += 1) {
+      events.push(
+        review(
+          id++,
+          "AB",
+          now - index * 60_000,
+          index % 3 !== 0,
+          "pair-to-word",
+          "typed",
+          { intervalBefore: 0 },
+        ),
+      );
+    }
+    for (let index = 0; index < 5; index += 1) {
+      events.push(
+        review(id++, "AB", now - index * 60_000, true, "pair-to-word", "typed", {
+          intervalBefore: 3,
+        }),
+      );
+    }
+    events.push(
+      review(id++, "AB", now, false, "pair-to-word", "typed", {
+        intervalBefore: 90,
+        scheduledIntervalDays: 60,
+      }),
+    );
+    events.push(
+      review(id++, "AB", now, true, "pair-to-word", "typed"),
+    );
+    events.push(
+      review(id++, "AB", now, true, "word-to-pair", "typed", {
+        intervalBefore: 0,
+      }),
+    );
+
+    const retention = buildRetentionByInterval(events, "pair-to-word");
+    expect(retention.totalCount).toBe(37);
+    expect(retention.capturedCount).toBe(36);
+
+    const byKey = new Map(
+      retention.buckets.map((bucket) => [bucket.key, bucket]),
+    );
+    expect(byKey.get("new")).toMatchObject({
+      attempts: 30,
+      correct: 20,
+      sufficient: true,
+    });
+    expect(byKey.get("new")?.accuracy).toBeCloseTo(20 / 30);
+    expect(byKey.get("lt1d")).toMatchObject({
+      attempts: 0,
+      sufficient: false,
+      accuracy: null,
+    });
+    expect(byKey.get("1-6d")).toMatchObject({ attempts: 5, sufficient: false });
+    expect(byKey.get("1-6d")?.accuracy).toBeNull();
+    expect(byKey.get("21d+")).toMatchObject({ attempts: 1, sufficient: false });
+  });
+
+  it("summarizes latency efficiency and speed-accuracy quadrants", () => {
+    const events: MemoReviewEvent[] = [];
+    let id = 1;
+    for (let index = 0; index < 20; index += 1) {
+      events.push(
+        review(
+          id++,
+          "AB",
+          now - index * 60_000,
+          index < 15,
+          "pair-to-word",
+          "typed",
+          { elapsedMs: 1000 },
+        ),
+      );
+    }
+    for (let index = 0; index < 3; index += 1) {
+      events.push(
+        review(id++, "CD", now - index * 60_000, true, "pair-to-word", "typed", {
+          elapsedMs: 2000,
+        }),
+      );
+    }
+    events.push(review(id++, "AB", now, true, "pair-to-word", "typed"));
+    events.push(
+      review(id++, "AB", now, true, "word-to-pair", "typed", {
+        elapsedMs: 100,
+      }),
+    );
+
+    const efficiency = summarizeMemoLatencyAndEfficiency(
+      events,
+      "pair-to-word",
+    );
+    expect(efficiency.totalCount).toBe(24);
+    expect(efficiency.capturedCount).toBe(23);
+    expect(efficiency.medianElapsedMs).toBe(1000);
+    expect(efficiency.p90ElapsedMs).toBeCloseTo(1800);
+    expect(efficiency.correctPerMinute).toBeCloseTo(18 / (26000 / 60_000));
+    expect(efficiency.quadrants).toEqual({
+      "fast-accurate": 0,
+      "slow-accurate": 1,
+      "fast-inaccurate": 1,
+      "slow-inaccurate": 0,
+    });
+    expect(
+      efficiency.pairQuadrants.find((row) => row.pairId === "AB"),
+    ).toMatchObject({ attempts: 20, quadrant: "fast-inaccurate" });
+    expect(
+      efficiency.pairQuadrants.find((row) => row.pairId === "CD"),
+    ).toMatchObject({ attempts: 3, quadrant: "slow-accurate" });
+  });
+
+  it("analyzes lapses, late reviews, and recovery after failure", () => {
+    const events = [
+      review(1, "AB", now - 600_000, false, "pair-to-word", "typed", {
+        intervalBefore: 2,
+      }),
+      review(2, "AB", now - 500_000, true, "pair-to-word", "typed", {
+        intervalBefore: 2,
+      }),
+      review(3, "AB", now - 400_000, false, "pair-to-word", "typed", {
+        intervalBefore: 2,
+        scheduledIntervalDays: 1,
+      }),
+      review(4, "AB", now - 300_000, true, "pair-to-word", "typed", {
+        intervalBefore: 3,
+        scheduledIntervalDays: 1,
+      }),
+      review(5, "AB", now - 200_000, true, "pair-to-word", "typed", {
+        intervalBefore: 1,
+        scheduledIntervalDays: 1,
+      }),
+      review(6, "AB", now - 100_000, true, "pair-to-word", "typed", {
+        intervalBefore: 0.5,
+        scheduledIntervalDays: 1,
+      }),
+      review(7, "AB", now - 50_000, true, "pair-to-word", "typed", {
+        intervalBefore: 0.5,
+      }),
+      review(8, "AB", now, true, "word-to-pair", "typed", {
+        intervalBefore: 2,
+      }),
+    ];
+
+    const lapses = analyzeMemoLapsesAndAdherence(events, "pair-to-word");
+    expect(lapses).toMatchObject({
+      totalCount: 7,
+      intervalCapturedCount: 7,
+      lapseOpportunities: 5,
+      lapses: 2,
+      scheduledCapturedCount: 4,
+      lateReviewCount: 2,
+      onTimeReviewCount: 2,
+      recoveryOpportunities: 2,
+      recoveries: 2,
+    });
+    expect(lapses.lapseRate).toBeCloseTo(2 / 5);
+    expect(lapses.lateReviewRate).toBeCloseTo(0.5);
+    expect(lapses.meanLateDays).toBeCloseTo(1.5);
+    expect(lapses.recoveryRate).toBe(1);
+  });
+
+  it("measures sitting fatigue by order, sitting index, and time of day", () => {
+    const base = new Date(2026, 9, 26, 10, 0).getTime();
+    const events = [
+      review(1, "AB", base, true, "pair-to-word", "typed", {
+        orderIndex: 0,
+        elapsedMs: 1000,
+      }),
+      review(2, "AB", base + 5 * 60_000, false, "pair-to-word", "typed", {
+        orderIndex: 1,
+        elapsedMs: 3000,
+      }),
+      review(3, "AB", base + 10 * 60_000, true, "pair-to-word", "typed", {
+        orderIndex: 2,
+        elapsedMs: 2000,
+      }),
+      review(4, "AB", base + 40 * 60_000, true, "pair-to-word", "typed", {
+        orderIndex: 0,
+        elapsedMs: 1500,
+      }),
+      review(5, "AB", base + 45 * 60_000, true, "pair-to-word", "typed", {
+        orderIndex: 1,
+        elapsedMs: 2500,
+      }),
+    ];
+
+    const fatigue = analyzeMemoSittingFatigue(events, "pair-to-word");
+    expect(fatigue.totalCount).toBe(5);
+    expect(fatigue.capturedCount).toBe(5);
+
+    expect(
+      fatigue.byOrderIndex.find((bucket) => bucket.key === "0"),
+    ).toMatchObject({
+      attempts: 2,
+      correct: 2,
+      accuracy: 1,
+      medianElapsedMs: 1250,
+    });
+    expect(
+      fatigue.byOrderIndex.find((bucket) => bucket.key === "1"),
+    ).toMatchObject({
+      attempts: 2,
+      correct: 1,
+      accuracy: 0.5,
+      medianElapsedMs: 2750,
+    });
+    expect(
+      fatigue.bySittingIndex.map((bucket) => bucket.attempts),
+    ).toEqual([2, 2, 1]);
+    expect(fatigue.byTimeOfDay).toHaveLength(24);
+    expect(
+      fatigue.byTimeOfDay.find((bucket) => bucket.key === "10"),
+    ).toMatchObject({
+      attempts: 5,
+      correct: 4,
+      accuracy: 0.8,
+      medianElapsedMs: 2000,
+      sufficient: false,
+    });
+  });
+
+  it("builds full review log rows with nulls for uncaptured fields", () => {
+    const pairs = [pair("AB", { word: "Alien" })];
+    const sessions: Session[] = [
+      {
+        id: "s1",
+        name: "Memo Session",
+        trainerType: "memo",
+        createdAt: now - DAY_MS,
+        lastUsedAt: now,
+      },
+    ];
+    const events = [
+      review(1, "AB", now - 1000, true, "pair-to-word", "typed", {
+        elapsedMs: 1200,
+        intervalBefore: 2,
+        scheduledIntervalDays: 3,
+        wordSnapshot: "Apple",
+        answer: "Apple",
+        sessionId: "s1",
+        subsetId: "sub",
+        orderIndex: 0,
+      }),
+      review(2, "ZZ", now - 2000, false, "pair-to-word", "reveal"),
+    ];
+
+    const rows = buildMemoReviewRows(
+      events,
+      new Map(pairs.map((entry) => [entry.id, entry])),
+      new Map(sessions.map((entry) => [entry.id, entry])),
+    );
+
+    expect(rows.map((row) => row.timestamp)).toEqual([now - 1000, now - 2000]);
+    expect(rows[0]).toMatchObject({
+      pairId: "AB",
+      pairWord: "Alien",
+      wordSnapshot: "Apple",
+      answer: "Apple",
+      elapsedMs: 1200,
+      intervalBefore: 2,
+      scheduledIntervalDays: 3,
+      sessionId: "s1",
+      sessionName: "Memo Session",
+      subsetId: "sub",
+      orderIndex: 0,
+      pairExists: true,
+      source: "typed",
+      correct: true,
+    });
+    expect(rows[1]).toMatchObject({
+      pairId: "ZZ",
+      pairWord: null,
+      wordSnapshot: null,
+      answer: null,
+      elapsedMs: null,
+      intervalBefore: null,
+      scheduledIntervalDays: null,
+      sessionId: null,
+      sessionName: null,
+      pairExists: false,
+      source: "reveal",
+      correct: false,
+    });
   });
 });

@@ -4,9 +4,10 @@ import type {
   MemoReviewSource,
   MemoTrainingMode,
   MemoTrainingProgress,
+  Session,
 } from "@/db/database";
 import type { ReviewStatus } from "@/lib/algorithms/spaced-repetition";
-import type { SpeffzLetter } from "@/lib/cube/speffz";
+import { SPEFFZ_LETTERS, type SpeffzLetter } from "@/lib/cube/speffz";
 import {
   MEMO_TRAINING_MODES,
   memoPairSupportsMode,
@@ -17,6 +18,13 @@ import {
   getPossiblePairLetters,
   isPairPossible,
 } from "@/lib/training/possible-pairs";
+import { average, median, percentile } from "./format";
+import {
+  MIN_PAIR_ATTEMPTS_DEFAULT,
+  MIN_PERCENTILES_N,
+  MIN_RETENTION_BUCKET_N,
+  MIN_TIME_OF_DAY_N,
+} from "./sample-size";
 import {
   buildTimeBuckets,
   filterByRange,
@@ -86,6 +94,21 @@ export interface MemoDueDay {
 export interface MemoDueForecast {
   overdue: number;
   days: MemoDueDay[];
+  overdueAgeBuckets: MemoOverdueAgeBucket[];
+  backlogVsCapacity: MemoBacklogVsCapacity;
+}
+
+export interface MemoOverdueAgeBucket {
+  key: "lt1d" | "1-3d" | "3-7d" | "7d+";
+  label: string;
+  count: number;
+}
+
+export interface MemoBacklogVsCapacity {
+  backlogCount: number;
+  recentDailyThroughput: number | null;
+  daysToClear: number | null;
+  capacityPerWeek: number | null;
 }
 
 export interface MemoPairRow {
@@ -130,6 +153,19 @@ const STATUS_LABELS: Record<ReviewStatus, string> = {
 };
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export const DEFAULT_MEMO_SITTING_GAP_MS = 15 * 60 * 1000;
+export const MEMO_LEECH_HALF_LIFE_DAYS = 14;
+
+const MEMO_STATUS_WEIGHT: Record<ReviewStatus, number> = {
+  new: 0,
+  learning: 1,
+  reviewing: 0.5,
+  mastered: 0,
+};
+
+const FAST_ACCURATE_THRESHOLD = 0.8;
 
 function progressEntries(
   pairs: readonly MemoPair[],
@@ -340,18 +376,20 @@ function localDayKey(timestamp: number): string {
 
 export function buildMemoDueForecast(
   pairs: readonly MemoPair[],
+  mode: MemoTrainingMode,
   now = Date.now(),
   days = 14,
-  mode?: MemoTrainingMode,
+  events?: readonly MemoReviewEvent[],
 ): MemoDueForecast {
   const scheduled = progressEntries(pairs, mode).filter(
     (entry) =>
       entry.progress.nextReviewAt !== undefined &&
       Number.isFinite(entry.progress.nextReviewAt),
   );
-  const overdue = scheduled.filter(
+  const overdueEntries = scheduled.filter(
     (entry) => (entry.progress.nextReviewAt ?? 0) <= now,
-  ).length;
+  );
+  const overdue = overdueEntries.length;
   const dayBuckets: MemoDueDay[] = [];
   const today = startOfLocalDay(now);
 
@@ -370,13 +408,58 @@ export function buildMemoDueForecast(
       end,
       count: scheduled.filter(
         (entry) =>
+          (entry.progress.nextReviewAt ?? 0) > now &&
           (entry.progress.nextReviewAt ?? 0) >= start &&
           (entry.progress.nextReviewAt ?? 0) <= end,
       ).length,
     });
   }
 
-  return { overdue, days: dayBuckets };
+  const overdueAgeBuckets: MemoOverdueAgeBucket[] = [
+    { key: "lt1d", label: "<1 day", count: 0 },
+    { key: "1-3d", label: "1–3 days", count: 0 },
+    { key: "3-7d", label: "3–7 days", count: 0 },
+    { key: "7d+", label: "7+ days", count: 0 },
+  ];
+  for (const entry of overdueEntries) {
+    const age = now - (entry.progress.nextReviewAt ?? now);
+    if (age < DAY_MS) overdueAgeBuckets[0].count += 1;
+    else if (age < 3 * DAY_MS) overdueAgeBuckets[1].count += 1;
+    else if (age < 7 * DAY_MS) overdueAgeBuckets[2].count += 1;
+    else overdueAgeBuckets[3].count += 1;
+  }
+
+  const nextWeekDue = dayBuckets
+    .slice(0, 7)
+    .reduce((sum, day) => sum + day.count, 0);
+  const backlogCount = overdue + nextWeekDue;
+  const recentEvents = filterMemoEventsByResetEpoch(
+    events ?? [],
+    pairs,
+    mode,
+    false,
+  ).filter(
+    (event) => event.timestamp >= now - 14 * DAY_MS && event.timestamp <= now,
+  );
+  const recentDailyThroughput =
+    events === undefined ? null : recentEvents.length / 14;
+  const capacityPerWeek =
+    recentDailyThroughput === null ? null : recentDailyThroughput * 7;
+
+  return {
+    overdue,
+    days: dayBuckets,
+    overdueAgeBuckets,
+    backlogVsCapacity: {
+      backlogCount,
+      recentDailyThroughput,
+      daysToClear:
+        recentDailyThroughput !== null && recentDailyThroughput > 0
+          ? backlogCount / recentDailyThroughput
+          : null,
+      capacityPerWeek,
+    },
+  };
 }
 
 function classifyPair(
@@ -531,4 +614,890 @@ export function buildMemoCoverage(
 
 export function memoReviewSourceLabel(source: MemoReviewSource): string {
   return source === "reveal" ? "Revealed" : "Typed";
+}
+
+function isFiniteNumber(value: number | undefined): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function accuracy(correct: number, total: number): number | null {
+  return total > 0 ? correct / total : null;
+}
+
+function elapsedValues(events: readonly MemoReviewEvent[]): number[] {
+  return events.map((event) => event.elapsedMs).filter(isFiniteNumber);
+}
+
+function groupEventsByPair(
+  events: readonly MemoReviewEvent[],
+): Map<string, MemoReviewEvent[]> {
+  const grouped = new Map<string, MemoReviewEvent[]>();
+  for (const event of events) {
+    const list = grouped.get(event.pairId) ?? [];
+    list.push(event);
+    grouped.set(event.pairId, list);
+  }
+  for (const list of grouped.values()) {
+    list.sort(
+      (left, right) =>
+        left.timestamp - right.timestamp || (left.id ?? 0) - (right.id ?? 0),
+    );
+  }
+  return grouped;
+}
+
+function progressByPair(
+  pairs: readonly MemoPair[],
+  mode: MemoTrainingMode,
+): Map<string, MemoTrainingProgress> {
+  return new Map(
+    progressEntries(pairs, mode).map((entry) => [
+      entry.pair.id,
+      entry.progress,
+    ]),
+  );
+}
+
+function computeMemoLeechScore(
+  events: readonly MemoReviewEvent[],
+  progress: MemoTrainingProgress | undefined,
+  now: number,
+): number {
+  let score = 0;
+  for (const event of events) {
+    if (event.correct) continue;
+    const ageDays = Math.max(0, (now - event.timestamp) / DAY_MS);
+    const decay = 0.5 ** (ageDays / MEMO_LEECH_HALF_LIFE_DAYS);
+    score += event.source === "reveal" ? decay * 1.5 : decay;
+  }
+  if (
+    progress?.nextReviewAt !== undefined &&
+    Number.isFinite(progress.nextReviewAt) &&
+    progress.nextReviewAt <= now
+  ) {
+    const overdueDays = Math.min(30, (now - progress.nextReviewAt) / DAY_MS);
+    score += overdueDays / 7;
+  }
+  if (progress) score += MEMO_STATUS_WEIGHT[progress.status];
+  return Math.round(score * 1000) / 1000;
+}
+
+export function filterMemoEventsByResetEpoch(
+  events: readonly MemoReviewEvent[],
+  pairs: readonly MemoPair[],
+  mode: MemoTrainingMode,
+  includePreReset = false,
+): MemoReviewEvent[] {
+  const resetByPair = new Map(
+    pairs.map((pair) => [pair.id, pair.resetAt?.[mode] ?? 0]),
+  );
+  return events.filter((event) => {
+    if (memoReviewMode(event) !== mode) return false;
+    if (includePreReset) return true;
+    return event.timestamp >= (resetByPair.get(event.pairId) ?? 0);
+  });
+}
+
+export interface MemoTrueVsAssistedRetention {
+  typedAttempts: number;
+  typedCorrect: number;
+  totalAttempts: number;
+  allCorrect: number;
+  typedOnlyAccuracy: number | null;
+  allReviewAccuracy: number | null;
+  revealCount: number;
+  revealRate: number | null;
+}
+
+export function summarizeTrueVsAssistedRetention(
+  events: readonly MemoReviewEvent[],
+  mode: MemoTrainingMode,
+): MemoTrueVsAssistedRetention {
+  const filtered = modeEvents(events, mode);
+  const typed = filtered.filter((event) => event.source === "typed");
+  const typedCorrect = typed.filter((event) => event.correct).length;
+  const allCorrect = filtered.filter((event) => event.correct).length;
+  const revealCount = filtered.length - typed.length;
+
+  return {
+    typedAttempts: typed.length,
+    typedCorrect,
+    totalAttempts: filtered.length,
+    allCorrect,
+    typedOnlyAccuracy: accuracy(typedCorrect, typed.length),
+    allReviewAccuracy: accuracy(allCorrect, filtered.length),
+    revealCount,
+    revealRate: accuracy(revealCount, filtered.length),
+  };
+}
+
+export interface MemoPairMatrixCell {
+  first: SpeffzLetter;
+  second: SpeffzLetter;
+  pairId: string;
+  sameLetter: boolean;
+  exists: boolean;
+  attempts: number;
+  typedAccuracy: number | null;
+  allAccuracy: number | null;
+  dueNow: boolean;
+  medianElapsedMs: number | null;
+  leechScore: number;
+}
+
+export interface MemoLetterMarginal {
+  letter: SpeffzLetter;
+  attempts: number;
+  correct: number;
+  accuracy: number | null;
+  typedAccuracy: number | null;
+  dueNow: number;
+}
+
+export interface MemoPairMatrix {
+  cells: MemoPairMatrixCell[][];
+  firstLetterMarginals: MemoLetterMarginal[];
+  secondLetterMarginals: MemoLetterMarginal[];
+}
+
+export function buildMemoPairMatrix(
+  pairs: readonly MemoPair[],
+  events: readonly MemoReviewEvent[],
+  mode: MemoTrainingMode,
+  now = Date.now(),
+): MemoPairMatrix {
+  const pairIds = new Set(pairs.map((pair) => pair.id));
+  const progressMap = progressByPair(pairs, mode);
+  const byPair = groupEventsByPair(
+    filterMemoEventsByResetEpoch(events, pairs, mode, false),
+  );
+
+  const cells: MemoPairMatrixCell[][] = SPEFFZ_LETTERS.map((first) =>
+    SPEFFZ_LETTERS.map((second) => {
+      const pairId = `${first}${second}`;
+      const pairEvents = byPair.get(pairId) ?? [];
+      const typed = pairEvents.filter((event) => event.source === "typed");
+      const typedCorrect = typed.filter((event) => event.correct).length;
+      const allCorrect = pairEvents.filter((event) => event.correct).length;
+      const progress = progressMap.get(pairId);
+
+      return {
+        first,
+        second,
+        pairId,
+        sameLetter: first === second,
+        exists: pairIds.has(pairId),
+        attempts: pairEvents.length,
+        typedAccuracy: accuracy(typedCorrect, typed.length),
+        allAccuracy: accuracy(allCorrect, pairEvents.length),
+        dueNow:
+          progress?.nextReviewAt !== undefined &&
+          Number.isFinite(progress.nextReviewAt) &&
+          progress.nextReviewAt <= now,
+        medianElapsedMs: median(elapsedValues(typed)),
+        leechScore: computeMemoLeechScore(pairEvents, progress, now),
+      } satisfies MemoPairMatrixCell;
+    }),
+  );
+
+  const buildMarginals = (
+    position: "first" | "second",
+  ): MemoLetterMarginal[] =>
+    SPEFFZ_LETTERS.map((letter) => {
+      const letterPairIds = SPEFFZ_LETTERS.map((other) =>
+        position === "first" ? `${letter}${other}` : `${other}${letter}`,
+      );
+      const letterEvents = letterPairIds.flatMap(
+        (pairId) => byPair.get(pairId) ?? [],
+      );
+      const typed = letterEvents.filter((event) => event.source === "typed");
+      const correct = letterEvents.filter((event) => event.correct).length;
+      const typedCorrect = typed.filter((event) => event.correct).length;
+      const dueNow = letterPairIds.filter((pairId) => {
+        const progress = progressMap.get(pairId);
+        return (
+          progress?.nextReviewAt !== undefined &&
+          Number.isFinite(progress.nextReviewAt) &&
+          progress.nextReviewAt <= now
+        );
+      }).length;
+
+      return {
+        letter,
+        attempts: letterEvents.length,
+        correct,
+        accuracy: accuracy(correct, letterEvents.length),
+        typedAccuracy: accuracy(typedCorrect, typed.length),
+        dueNow,
+      };
+    });
+
+  return {
+    cells,
+    firstLetterMarginals: buildMarginals("first"),
+    secondLetterMarginals: buildMarginals("second"),
+  };
+}
+
+export interface MemoDirectionStats {
+  attempts: number;
+  typedAttempts: number;
+  typedAccuracy: number | null;
+  allAccuracy: number | null;
+  medianElapsedMs: number | null;
+}
+
+export interface MemoDirectionAsymmetryRow {
+  pairId: string;
+  pair: MemoPair | null;
+  pairToWord: MemoDirectionStats;
+  wordToPair: MemoDirectionStats;
+  accuracyGapPoints: number | null;
+  latencyGapMs: number | null;
+}
+
+function summarizeDirection(
+  events: readonly MemoReviewEvent[],
+): MemoDirectionStats {
+  const typed = events.filter((event) => event.source === "typed");
+  const correct = events.filter((event) => event.correct).length;
+  const typedCorrect = typed.filter((event) => event.correct).length;
+
+  return {
+    attempts: events.length,
+    typedAttempts: typed.length,
+    typedAccuracy: accuracy(typedCorrect, typed.length),
+    allAccuracy: accuracy(correct, events.length),
+    medianElapsedMs: median(elapsedValues(typed)),
+  };
+}
+
+export function buildMemoDirectionAsymmetry(
+  pairs: readonly MemoPair[],
+  events: readonly MemoReviewEvent[],
+  minAttempts = MIN_PAIR_ATTEMPTS_DEFAULT,
+): MemoDirectionAsymmetryRow[] {
+  const pairMap = new Map(pairs.map((pair) => [pair.id, pair]));
+  const pairToWord = groupEventsByPair(
+    filterMemoEventsByResetEpoch(events, pairs, "pair-to-word", false),
+  );
+  const wordToPair = groupEventsByPair(
+    filterMemoEventsByResetEpoch(events, pairs, "word-to-pair", false),
+  );
+  const pairIds = new Set([...pairToWord.keys(), ...wordToPair.keys()]);
+  const rows: MemoDirectionAsymmetryRow[] = [];
+
+  for (const pairId of pairIds) {
+    const forward = summarizeDirection(pairToWord.get(pairId) ?? []);
+    const reverse = summarizeDirection(wordToPair.get(pairId) ?? []);
+    if (
+      forward.typedAttempts < minAttempts ||
+      reverse.typedAttempts < minAttempts
+    ) {
+      continue;
+    }
+
+    rows.push({
+      pairId,
+      pair: pairMap.get(pairId) ?? null,
+      pairToWord: forward,
+      wordToPair: reverse,
+      accuracyGapPoints:
+        forward.typedAccuracy !== null && reverse.typedAccuracy !== null
+          ? (forward.typedAccuracy - reverse.typedAccuracy) * 100
+          : null,
+      latencyGapMs:
+        forward.medianElapsedMs !== null && reverse.medianElapsedMs !== null
+          ? forward.medianElapsedMs - reverse.medianElapsedMs
+          : null,
+    });
+  }
+
+  return rows.sort(
+    (left, right) =>
+      Math.abs(right.accuracyGapPoints ?? 0) -
+        Math.abs(left.accuracyGapPoints ?? 0) ||
+      Math.abs(right.latencyGapMs ?? 0) - Math.abs(left.latencyGapMs ?? 0) ||
+      left.pairId.localeCompare(right.pairId),
+  );
+}
+
+export interface MemoWeakPairRow {
+  pair: MemoPair;
+  attempts: number;
+  typedAttempts: number;
+  typedAccuracy: number | null;
+  allAccuracy: number | null;
+  overdueDays: number;
+  status: ReviewStatus;
+  leechScore: number;
+}
+
+export interface WeakMemoPairOptions {
+  minAttempts?: number;
+  limit?: number;
+  includePreReset?: boolean;
+}
+
+export function rankWeakMemoPairs(
+  pairs: readonly MemoPair[],
+  events: readonly MemoReviewEvent[],
+  mode: MemoTrainingMode,
+  now = Date.now(),
+  options: WeakMemoPairOptions = {},
+): MemoWeakPairRow[] {
+  const minAttempts = options.minAttempts ?? MIN_PAIR_ATTEMPTS_DEFAULT;
+  const byPair = groupEventsByPair(
+    filterMemoEventsByResetEpoch(
+      events,
+      pairs,
+      mode,
+      options.includePreReset ?? false,
+    ),
+  );
+  const rows: MemoWeakPairRow[] = [];
+
+  for (const { pair, progress } of progressEntries(pairs, mode)) {
+    const pairEvents = byPair.get(pair.id) ?? [];
+    if (pairEvents.length < minAttempts) continue;
+    const typed = pairEvents.filter((event) => event.source === "typed");
+    const correct = pairEvents.filter((event) => event.correct).length;
+    const typedCorrect = typed.filter((event) => event.correct).length;
+
+    rows.push({
+      pair,
+      attempts: pairEvents.length,
+      typedAttempts: typed.length,
+      typedAccuracy: accuracy(typedCorrect, typed.length),
+      allAccuracy: accuracy(correct, pairEvents.length),
+      overdueDays:
+        progress.nextReviewAt !== undefined &&
+        Number.isFinite(progress.nextReviewAt) &&
+        progress.nextReviewAt <= now
+          ? (now - progress.nextReviewAt) / DAY_MS
+          : 0,
+      status: progress.status,
+      leechScore: computeMemoLeechScore(pairEvents, progress, now),
+    });
+  }
+
+  rows.sort(
+    (left, right) =>
+      right.leechScore - left.leechScore ||
+      right.attempts - left.attempts ||
+      left.pair.id.localeCompare(right.pair.id),
+  );
+
+  return options.limit === undefined ? rows : rows.slice(0, options.limit);
+}
+
+export interface MemoImprovedPairRow {
+  pair: MemoPair;
+  recentAttempts: number;
+  priorAttempts: number;
+  recentAccuracy: number | null;
+  priorAccuracy: number | null;
+  accuracyGainPoints: number | null;
+  recentMedianElapsedMs: number | null;
+  priorMedianElapsedMs: number | null;
+  latencyGainMs: number | null;
+  improvementScore: number;
+}
+
+export interface MostImprovedMemoOptions {
+  minAttempts?: number;
+  windowDays?: number;
+  limit?: number;
+  includePreReset?: boolean;
+}
+
+export function findMostImprovedPairs(
+  pairs: readonly MemoPair[],
+  events: readonly MemoReviewEvent[],
+  mode: MemoTrainingMode,
+  now = Date.now(),
+  options: MostImprovedMemoOptions = {},
+): MemoImprovedPairRow[] {
+  const minAttempts = options.minAttempts ?? MIN_PAIR_ATTEMPTS_DEFAULT;
+  const windowDays = options.windowDays ?? 14;
+  const limit = options.limit ?? 10;
+  const byPair = groupEventsByPair(
+    filterMemoEventsByResetEpoch(
+      events,
+      pairs,
+      mode,
+      options.includePreReset ?? false,
+    ),
+  );
+  const recentStart = now - windowDays * DAY_MS;
+  const priorStart = recentStart - windowDays * DAY_MS;
+  const rows: MemoImprovedPairRow[] = [];
+
+  for (const { pair } of progressEntries(pairs, mode)) {
+    const pairEvents = byPair.get(pair.id) ?? [];
+    const recent = pairEvents.filter(
+      (event) => event.timestamp >= recentStart && event.timestamp <= now,
+    );
+    const prior = pairEvents.filter(
+      (event) => event.timestamp >= priorStart && event.timestamp < recentStart,
+    );
+    if (recent.length < minAttempts || prior.length < minAttempts) continue;
+
+    const recentCorrect = recent.filter((event) => event.correct).length;
+    const priorCorrect = prior.filter((event) => event.correct).length;
+    const recentAccuracy = accuracy(recentCorrect, recent.length);
+    const priorAccuracy = accuracy(priorCorrect, prior.length);
+    const accuracyGainPoints =
+      recentAccuracy !== null && priorAccuracy !== null
+        ? (recentAccuracy - priorAccuracy) * 100
+        : null;
+    const recentMedian = median(
+      elapsedValues(recent.filter((event) => event.source === "typed")),
+    );
+    const priorMedian = median(
+      elapsedValues(prior.filter((event) => event.source === "typed")),
+    );
+    const latencyGainMs =
+      recentMedian !== null && priorMedian !== null
+        ? priorMedian - recentMedian
+        : null;
+    const latencyGainPercent =
+      latencyGainMs !== null && priorMedian !== null && priorMedian > 0
+        ? (latencyGainMs / priorMedian) * 100
+        : 0;
+    const improvementScore =
+      Math.round(((accuracyGainPoints ?? 0) + latencyGainPercent) * 100) / 100;
+    if (improvementScore <= 0) continue;
+
+    rows.push({
+      pair,
+      recentAttempts: recent.length,
+      priorAttempts: prior.length,
+      recentAccuracy,
+      priorAccuracy,
+      accuracyGainPoints,
+      recentMedianElapsedMs: recentMedian,
+      priorMedianElapsedMs: priorMedian,
+      latencyGainMs,
+      improvementScore,
+    });
+  }
+
+  return rows
+    .sort(
+      (left, right) =>
+        right.improvementScore - left.improvementScore ||
+        left.pair.id.localeCompare(right.pair.id),
+    )
+    .slice(0, limit);
+}
+
+export type MemoRetentionBucketKey =
+  | "new"
+  | "lt1d"
+  | "1-6d"
+  | "7-20d"
+  | "21d+";
+
+export interface MemoRetentionIntervalBucket {
+  key: MemoRetentionBucketKey;
+  label: string;
+  attempts: number;
+  correct: number;
+  accuracy: number | null;
+  sufficient: boolean;
+  required: number;
+}
+
+export interface MemoRetentionByInterval {
+  capturedCount: number;
+  totalCount: number;
+  buckets: MemoRetentionIntervalBucket[];
+}
+
+const RETENTION_BUCKETS: ReadonlyArray<{
+  key: MemoRetentionBucketKey;
+  label: string;
+  matches: (days: number) => boolean;
+}> = [
+  { key: "new", label: "New (0d)", matches: (days) => days <= 0 },
+  { key: "lt1d", label: "<1 day", matches: (days) => days > 0 && days < 1 },
+  {
+    key: "1-6d",
+    label: "1–6 days",
+    matches: (days) => days >= 1 && days < 7,
+  },
+  {
+    key: "7-20d",
+    label: "7–20 days",
+    matches: (days) => days >= 7 && days < 21,
+  },
+  { key: "21d+", label: "21+ days (mature)", matches: (days) => days >= 21 },
+];
+
+export function buildRetentionByInterval(
+  events: readonly MemoReviewEvent[],
+  mode: MemoTrainingMode,
+): MemoRetentionByInterval {
+  const filtered = modeEvents(events, mode);
+  const captured = filtered.filter((event) =>
+    isFiniteNumber(event.intervalBefore),
+  );
+  const buckets = RETENTION_BUCKETS.map((definition) => {
+    const bucketEvents = captured.filter((event) =>
+      definition.matches(event.intervalBefore as number),
+    );
+    const correct = bucketEvents.filter((event) => event.correct).length;
+    const sufficient = bucketEvents.length >= MIN_RETENTION_BUCKET_N;
+
+    return {
+      key: definition.key,
+      label: definition.label,
+      attempts: bucketEvents.length,
+      correct,
+      accuracy: sufficient ? accuracy(correct, bucketEvents.length) : null,
+      sufficient,
+      required: MIN_RETENTION_BUCKET_N,
+    } satisfies MemoRetentionIntervalBucket;
+  });
+
+  return {
+    capturedCount: captured.length,
+    totalCount: filtered.length,
+    buckets,
+  };
+}
+
+export type MemoLatencyQuadrant =
+  | "fast-accurate"
+  | "slow-accurate"
+  | "fast-inaccurate"
+  | "slow-inaccurate";
+
+export interface MemoPairQuadrantRow {
+  pairId: string;
+  attempts: number;
+  accuracy: number | null;
+  medianElapsedMs: number | null;
+  quadrant: MemoLatencyQuadrant;
+}
+
+export interface MemoLatencyEfficiency {
+  capturedCount: number;
+  totalCount: number;
+  medianElapsedMs: number | null;
+  p90ElapsedMs: number | null;
+  correctPerMinute: number | null;
+  quadrants: Record<MemoLatencyQuadrant, number>;
+  pairQuadrants: MemoPairQuadrantRow[];
+}
+
+export function summarizeMemoLatencyAndEfficiency(
+  events: readonly MemoReviewEvent[],
+  mode: MemoTrainingMode,
+): MemoLatencyEfficiency {
+  const filtered = modeEvents(events, mode);
+  const captured = filtered.filter((event) =>
+    isFiniteNumber(event.elapsedMs),
+  );
+  const times = elapsedValues(captured);
+  const medianElapsedMs = median(times);
+  const totalElapsedMs = times.reduce((sum, value) => sum + value, 0);
+  const correct = captured.filter((event) => event.correct).length;
+  const quadrants: Record<MemoLatencyQuadrant, number> = {
+    "fast-accurate": 0,
+    "slow-accurate": 0,
+    "fast-inaccurate": 0,
+    "slow-inaccurate": 0,
+  };
+  const pairQuadrants: MemoPairQuadrantRow[] = [];
+
+  for (const [pairId, pairEvents] of groupEventsByPair(captured)) {
+    const pairTimes = elapsedValues(pairEvents);
+    const pairMedian = median(pairTimes);
+    const pairCorrect = pairEvents.filter((event) => event.correct).length;
+    const pairAccuracy = accuracy(pairCorrect, pairEvents.length);
+    const fast =
+      pairMedian !== null &&
+      medianElapsedMs !== null &&
+      pairMedian <= medianElapsedMs;
+    const accurate =
+      pairAccuracy !== null && pairAccuracy >= FAST_ACCURATE_THRESHOLD;
+    const quadrant: MemoLatencyQuadrant = fast
+      ? accurate
+        ? "fast-accurate"
+        : "fast-inaccurate"
+      : accurate
+        ? "slow-accurate"
+        : "slow-inaccurate";
+
+    quadrants[quadrant] += 1;
+    pairQuadrants.push({
+      pairId,
+      attempts: pairEvents.length,
+      accuracy: pairAccuracy,
+      medianElapsedMs: pairMedian,
+      quadrant,
+    });
+  }
+
+  pairQuadrants.sort((left, right) => left.pairId.localeCompare(right.pairId));
+
+  return {
+    capturedCount: captured.length,
+    totalCount: filtered.length,
+    medianElapsedMs,
+    p90ElapsedMs:
+      times.length >= MIN_PERCENTILES_N ? percentile(times, 90) : null,
+    correctPerMinute:
+      totalElapsedMs > 0 ? correct / (totalElapsedMs / 60_000) : null,
+    quadrants,
+    pairQuadrants,
+  };
+}
+
+export interface MemoLapseAdherence {
+  totalCount: number;
+  intervalCapturedCount: number;
+  lapseOpportunities: number;
+  lapses: number;
+  lapseRate: number | null;
+  scheduledCapturedCount: number;
+  lateReviewCount: number;
+  onTimeReviewCount: number;
+  lateReviewRate: number | null;
+  meanLateDays: number | null;
+  recoveryOpportunities: number;
+  recoveries: number;
+  recoveryRate: number | null;
+}
+
+export function analyzeMemoLapsesAndAdherence(
+  events: readonly MemoReviewEvent[],
+  mode: MemoTrainingMode,
+): MemoLapseAdherence {
+  const filtered = modeEvents(events, mode);
+  const withInterval = filtered.filter((event) =>
+    isFiniteNumber(event.intervalBefore),
+  );
+  const lapseCandidates = withInterval.filter(
+    (event) => (event.intervalBefore as number) >= 1,
+  );
+  const lapses = lapseCandidates.filter((event) => !event.correct).length;
+  const scheduled = filtered.filter(
+    (event) =>
+      isFiniteNumber(event.intervalBefore) &&
+      isFiniteNumber(event.scheduledIntervalDays),
+  );
+  const late = scheduled.filter(
+    (event) =>
+      (event.intervalBefore as number) - (event.scheduledIntervalDays as number) >
+      1e-9,
+  );
+  const lateDays = late.map(
+    (event) =>
+      (event.intervalBefore as number) - (event.scheduledIntervalDays as number),
+  );
+
+  let recoveryOpportunities = 0;
+  let recoveries = 0;
+  for (const pairEvents of groupEventsByPair(filtered).values()) {
+    for (let index = 0; index < pairEvents.length - 1; index += 1) {
+      if (pairEvents[index].correct) continue;
+      recoveryOpportunities += 1;
+      if (pairEvents[index + 1].correct) recoveries += 1;
+    }
+  }
+
+  return {
+    totalCount: filtered.length,
+    intervalCapturedCount: withInterval.length,
+    lapseOpportunities: lapseCandidates.length,
+    lapses,
+    lapseRate: accuracy(lapses, lapseCandidates.length),
+    scheduledCapturedCount: scheduled.length,
+    lateReviewCount: late.length,
+    onTimeReviewCount: scheduled.length - late.length,
+    lateReviewRate: accuracy(late.length, scheduled.length),
+    meanLateDays: average(lateDays),
+    recoveryOpportunities,
+    recoveries,
+    recoveryRate: accuracy(recoveries, recoveryOpportunities),
+  };
+}
+
+export interface MemoFatigueBucket {
+  key: string;
+  label: string;
+  attempts: number;
+  correct: number;
+  accuracy: number | null;
+  medianElapsedMs: number | null;
+  capturedCount: number;
+  sufficient: boolean;
+}
+
+export interface MemoSittingFatigue {
+  totalCount: number;
+  capturedCount: number;
+  byOrderIndex: MemoFatigueBucket[];
+  bySittingIndex: MemoFatigueBucket[];
+  byTimeOfDay: MemoFatigueBucket[];
+}
+
+function buildFatigueBucket(
+  key: string,
+  label: string,
+  events: readonly MemoReviewEvent[],
+  required: number,
+): MemoFatigueBucket {
+  const captured = events.filter((event) => isFiniteNumber(event.elapsedMs));
+  const correct = events.filter((event) => event.correct).length;
+
+  return {
+    key,
+    label,
+    attempts: events.length,
+    correct,
+    accuracy: accuracy(correct, events.length),
+    medianElapsedMs: median(elapsedValues(captured)),
+    capturedCount: captured.length,
+    sufficient: events.length >= required,
+  };
+}
+
+export function analyzeMemoSittingFatigue(
+  events: readonly MemoReviewEvent[],
+  mode: MemoTrainingMode,
+): MemoSittingFatigue {
+  const filtered = [...modeEvents(events, mode)].sort(
+    (left, right) =>
+      left.timestamp - right.timestamp || (left.id ?? 0) - (right.id ?? 0),
+  );
+  const orderGroups = new Map<number, MemoReviewEvent[]>();
+  const sittingGroups = new Map<number, MemoReviewEvent[]>();
+  const hourGroups = new Map<number, MemoReviewEvent[]>();
+  let sittingIndex = 0;
+  let previousTimestamp: number | null = null;
+
+  for (const event of filtered) {
+    if (
+      previousTimestamp !== null &&
+      event.timestamp - previousTimestamp > DEFAULT_MEMO_SITTING_GAP_MS
+    ) {
+      sittingIndex = 0;
+    }
+    previousTimestamp = event.timestamp;
+
+    if (isFiniteNumber(event.orderIndex)) {
+      const orderGroup = orderGroups.get(event.orderIndex) ?? [];
+      orderGroup.push(event);
+      orderGroups.set(event.orderIndex, orderGroup);
+    }
+    const sittingGroup = sittingGroups.get(sittingIndex) ?? [];
+    sittingGroup.push(event);
+    sittingGroups.set(sittingIndex, sittingGroup);
+    sittingIndex += 1;
+
+    const hour = new Date(event.timestamp).getHours();
+    const hourGroup = hourGroups.get(hour) ?? [];
+    hourGroup.push(event);
+    hourGroups.set(hour, hourGroup);
+  }
+
+  const byOrderIndex = Array.from(orderGroups.entries())
+    .sort(([left], [right]) => left - right)
+    .map(([order, orderEvents]) =>
+      buildFatigueBucket(
+        String(order),
+        `Card ${order + 1}`,
+        orderEvents,
+        MIN_PAIR_ATTEMPTS_DEFAULT,
+      ),
+    );
+  const bySittingIndex = Array.from(sittingGroups.entries())
+    .sort(([left], [right]) => left - right)
+    .map(([index, sittingEvents]) =>
+      buildFatigueBucket(
+        String(index),
+        `Card ${index + 1} in sitting`,
+        sittingEvents,
+        MIN_PAIR_ATTEMPTS_DEFAULT,
+      ),
+    );
+  const byTimeOfDay = Array.from({ length: 24 }, (_, hour) =>
+    buildFatigueBucket(
+      String(hour),
+      `${String(hour).padStart(2, "0")}:00`,
+      hourGroups.get(hour) ?? [],
+      MIN_TIME_OF_DAY_N,
+    ),
+  );
+
+  return {
+    totalCount: filtered.length,
+    capturedCount: filtered.filter((event) => isFiniteNumber(event.elapsedMs))
+      .length,
+    byOrderIndex,
+    bySittingIndex,
+    byTimeOfDay,
+  };
+}
+
+export interface MemoReviewLogRow {
+  id?: number;
+  timestamp: number;
+  pairId: string;
+  pairWord: string | null;
+  wordSnapshot: string | null;
+  answer: string | null;
+  mode: MemoTrainingMode;
+  correct: boolean;
+  source: MemoReviewSource;
+  elapsedMs: number | null;
+  intervalBefore: number | null;
+  scheduledIntervalDays: number | null;
+  orderIndex: number | null;
+  sessionId: string | null;
+  sessionName: string | null;
+  subsetId: string | null;
+  pairExists: boolean;
+}
+
+export function buildMemoReviewRows(
+  events: readonly MemoReviewEvent[],
+  pairMap: ReadonlyMap<string, MemoPair>,
+  sessionMap: ReadonlyMap<string, Session>,
+): MemoReviewLogRow[] {
+  return [...events]
+    .sort(
+      (left, right) =>
+        right.timestamp - left.timestamp || (right.id ?? 0) - (left.id ?? 0),
+    )
+    .map((event) => {
+      const pair = pairMap.get(event.pairId);
+      const session = event.sessionId
+        ? sessionMap.get(event.sessionId)
+        : undefined;
+
+      return {
+        id: event.id,
+        timestamp: event.timestamp,
+        pairId: event.pairId,
+        pairWord: pair?.word ?? null,
+        wordSnapshot: event.wordSnapshot ?? null,
+        answer: event.answer ?? null,
+        mode: memoReviewMode(event),
+        correct: event.correct,
+        source: event.source,
+        elapsedMs: event.elapsedMs ?? null,
+        intervalBefore: event.intervalBefore ?? null,
+        scheduledIntervalDays: event.scheduledIntervalDays ?? null,
+        orderIndex: event.orderIndex ?? null,
+        sessionId: event.sessionId ?? null,
+        sessionName: session?.name ?? null,
+        subsetId: event.subsetId ?? null,
+        pairExists: pair !== undefined,
+      } satisfies MemoReviewLogRow;
+    });
 }

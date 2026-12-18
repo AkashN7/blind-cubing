@@ -1,13 +1,23 @@
 import { describe, expect, it } from "vitest";
 import type { Algorithm, Solve } from "@/db/database";
+import { METHOD_LABELS } from "@/lib/algorithms/method-labels";
+import { getPossiblePairLetters } from "@/lib/training/possible-pairs";
 import {
   buildAlgorithmActivity,
   buildAlgorithmAttemptRows,
+  buildAlgorithmCoverageMatrix,
+  buildAlgorithmDistribution,
+  buildAlgorithmDrillRecommendations,
   buildAlgorithmMethodCounts,
   buildAlgorithmPerformanceRows,
+  buildAlgorithmPerformanceRowsV2,
+  buildAlgorithmRetentionByInterval,
   buildAlgorithmStatusBreakdown,
   buildAlgorithmVerificationBreakdown,
+  compareAlgorithmMethodsAndBuffers,
+  expectedTargetsForGroup,
   summarizeAlgorithmAttempts,
+  summarizeAlgorithmAttemptsV2,
   summarizeAlgorithms,
 } from "./algorithm-analytics";
 
@@ -166,5 +176,541 @@ describe("algorithm analytics", () => {
       "3style",
       "unlinked",
     ]);
+  });
+
+  it("builds coverage groups with expected targets and uncovered pairs", () => {
+    const algorithms = [
+      algorithm("edge-ab", {
+        target: "AB",
+        status: "mastered",
+        verificationStatus: "valid",
+        verifiedAlgorithm: "[R U R', D]",
+      }),
+      algorithm("edge-ba", {
+        target: "BA",
+        status: "learning",
+        verificationStatus: "invalid",
+        verifiedAlgorithm: "[R U R', D]",
+      }),
+      algorithm("corner-bc", {
+        pieceType: "corner",
+        buffer: "A",
+        target: "BC",
+        status: "new",
+        verificationStatus: "unverified",
+      }),
+      algorithm("op-a", {
+        method: "op",
+        pieceType: "edge",
+        buffer: "C",
+        target: "A",
+        status: "new",
+      }),
+    ];
+    const edgeLetters = getPossiblePairLetters("edge", "C");
+    const edgeExpected = expectedTargetsForGroup("3style", "edge", "C").length;
+    const cornerExpected = expectedTargetsForGroup(
+      "3style",
+      "corner",
+      "A",
+    ).length;
+    const groups = buildAlgorithmCoverageMatrix(algorithms, {
+      primaryMethod: "3style",
+      cornerBuffer: "A",
+      edgeBuffer: "C",
+    });
+
+    const edge3style = groups.find((group) => group.key === "3style:edge:C");
+    expect(edge3style).toBeDefined();
+    expect(edge3style?.expectedCount).toBe(edgeExpected);
+    expect(edge3style?.presentCount).toBe(2);
+    expect(edge3style?.coveredCount).toBe(2);
+    expect(edge3style?.coverageRate).toBeCloseTo(2 / edgeExpected);
+    expect(edge3style?.learnedCount).toBe(2);
+    expect(edge3style?.masteredCount).toBe(1);
+    expect(edge3style?.verifiedValidCount).toBe(1);
+    expect(edge3style?.verifiedInvalidCount).toBe(1);
+    expect(edge3style?.uncoveredTargets).not.toContain("AB");
+    expect(edge3style?.uncoveredTargets).not.toContain("BA");
+    expect(edge3style?.expectedTargets).not.toContain("CI");
+    expect(edge3style?.uncoveredTargets).toHaveLength(edgeExpected - 2);
+
+    const corner3style = groups.find(
+      (group) => group.key === "3style:corner:A",
+    );
+    expect(corner3style?.presentCount).toBe(1);
+    expect(corner3style?.coveredCount).toBe(1);
+    expect(corner3style?.verifiedUnverifiedCount).toBe(1);
+    expect(corner3style?.expectedCount).toBe(cornerExpected);
+    expect(corner3style?.expectedTargets).not.toContain("CJ");
+    expect(corner3style?.uncoveredTargets).not.toContain("BC");
+
+    const cornerConfiguredOnly = buildAlgorithmCoverageMatrix([], {
+      primaryMethod: "3style",
+      cornerBuffer: "A",
+      edgeBuffer: "C",
+    });
+    expect(cornerConfiguredOnly).toHaveLength(2);
+    expect(
+      cornerConfiguredOnly.every(
+        (group) =>
+          group.presentCount === 0 &&
+          group.expectedCount > 0 &&
+          group.uncoveredTargets.length === group.expectedCount &&
+          group.coverageRate === 0,
+      ),
+    ).toBe(true);
+
+    const opEdge = groups.find((group) => group.key === "op:edge:C");
+    expect(opEdge?.expectedCount).toBe(edgeLetters.length);
+    expect(opEdge?.coveredCount).toBe(1);
+    expect(opEdge?.verifiedUnsupportedCount).toBe(1);
+    expect(opEdge?.uncoveredTargets).not.toContain("A");
+  });
+
+  it("ignores non-algorithm solves in V2 summaries", () => {
+    const attempts = [
+      attempt({ id: 1, totalTimeMs: 10_000 }),
+      attempt({ id: 2, totalTimeMs: 20_000 }),
+      attempt({
+        id: 3,
+        trainerType: "timer",
+        algorithmId: undefined,
+        totalTimeMs: 5_000,
+      }),
+    ];
+
+    expect(summarizeAlgorithmAttemptsV2(attempts)).toMatchObject({
+      total: 2,
+      medianMs: 15_000,
+      bestMs: 10_000,
+    });
+  });
+
+  it("keeps legacy attempts without outcome capture-dependent", () => {
+    const legacy = [
+      attempt({ id: 1, totalTimeMs: 10_000 }),
+      attempt({ id: 2, totalTimeMs: 12_000 }),
+      attempt({ id: 3, totalTimeMs: 20_000, hintUsed: true }),
+    ];
+    const summary = summarizeAlgorithmAttemptsV2(legacy);
+
+    expect(summary).toMatchObject({
+      total: 3,
+      unassistedCount: 2,
+      hintedCount: 1,
+      capturedOutcomeCount: 0,
+      passCount: 0,
+      failCount: 0,
+      revealedCount: 0,
+      trueRetention: null,
+      medianMs: 12_000,
+      bestMs: 10_000,
+      unassistedMedianMs: 11_000,
+      hintedMedianMs: 20_000,
+      unassistedP90Ms: null,
+    });
+    expect(summary.hintRate).toBeCloseTo(1 / 3);
+    expect(summary.cv).not.toBeNull();
+
+    const withOutcomes = [
+      attempt({ id: 1, totalTimeMs: 10_000, outcome: "success" }),
+      attempt({ id: 2, totalTimeMs: 9_000, outcome: "fail" }),
+      attempt({ id: 3, totalTimeMs: 11_000, outcome: "revealed" }),
+      attempt({
+        id: 4,
+        totalTimeMs: 12_000,
+        hintUsed: true,
+        outcome: "success",
+      }),
+    ];
+    const outcomeSummary = summarizeAlgorithmAttemptsV2(withOutcomes);
+    expect(outcomeSummary).toMatchObject({
+      total: 4,
+      unassistedCount: 1,
+      hintedCount: 2,
+      capturedOutcomeCount: 4,
+      passCount: 2,
+      failCount: 1,
+      revealedCount: 1,
+      unassistedMedianMs: 10_000,
+      hintedMedianMs: 11_500,
+    });
+    expect(outcomeSummary.trueRetention).toBe(0.5);
+  });
+
+  it("filters verified-only attempts to valid and unsupported methods", () => {
+    const algorithms = [
+      algorithm("valid-alg", {
+        verificationStatus: "valid",
+        verifiedAlgorithm: "[R U R', D]",
+      }),
+      algorithm("unverified-alg"),
+      algorithm("invalid-alg", {
+        verificationStatus: "invalid",
+        verifiedAlgorithm: "[R U R', D]",
+      }),
+      algorithm("op-alg", {
+        method: "op",
+        verificationStatus: "valid",
+        verifiedAlgorithm: "[R U R', D]",
+      }),
+    ];
+    const attempts = [
+      attempt({ id: 1, algorithmId: "valid-alg", totalTimeMs: 10_000 }),
+      attempt({ id: 2, algorithmId: "unverified-alg", totalTimeMs: 11_000 }),
+      attempt({ id: 3, algorithmId: "invalid-alg", totalTimeMs: 12_000 }),
+      attempt({ id: 4, algorithmId: "op-alg", totalTimeMs: 13_000 }),
+      attempt({ id: 5, algorithmId: "missing-alg", totalTimeMs: 14_000 }),
+    ];
+
+    expect(
+      summarizeAlgorithmAttemptsV2(attempts, {
+        verifiedOnly: true,
+        algorithms,
+      }),
+    ).toMatchObject({ total: 2, medianMs: 11_500 });
+    expect(
+      summarizeAlgorithmAttemptsV2(attempts, {
+        verifiedOnly: false,
+        algorithms,
+      }),
+    ).toMatchObject({ total: 5 });
+  });
+
+  it("computes V2 performance metrics, PB stagnation, and weak spot scores", () => {
+    const algorithms = [
+      algorithm("linear", {
+        algorithm: "R U R' U'",
+        verificationStatus: "valid",
+        verifiedAlgorithm: "R U R' U'",
+      }),
+      algorithm("stalled", {
+        nextReviewAt: now + DAY_MS,
+      }),
+      algorithm("due", {
+        nextReviewAt: now - 2 * DAY_MS,
+        verificationStatus: "valid",
+        verifiedAlgorithm: "[R U R', D]",
+      }),
+      algorithm("captured", {
+        verificationStatus: "valid",
+        verifiedAlgorithm: "[R U R', D]",
+      }),
+      algorithm("legacy", {
+        verificationStatus: "valid",
+        verifiedAlgorithm: "[R U R', D]",
+      }),
+    ];
+
+    const linearAttempts = Array.from({ length: 20 }, (_, index) =>
+      attempt({
+        id: index + 1,
+        algorithmId: "linear",
+        timestamp: now - (20 - index) * DAY_MS,
+        totalTimeMs: 23_000 - index * 1_000,
+        outcome: "success",
+      }),
+    );
+    const stalledTimes = [
+      8_000, 8_100, 8_200, 9_000, 10_000, 11_000, 12_000, 13_000,
+    ];
+    const stalledAttempts = stalledTimes.map((time, index) =>
+      attempt({
+        id: 100 + index,
+        algorithmId: "stalled",
+        timestamp: now - (8 - index) * DAY_MS,
+        totalTimeMs: time,
+      }),
+    );
+    const capturedAttempts = [
+      attempt({ id: 200, algorithmId: "captured", outcome: "success" }),
+      attempt({ id: 201, algorithmId: "captured", outcome: "success" }),
+      attempt({ id: 202, algorithmId: "captured", outcome: "success" }),
+      attempt({ id: 203, algorithmId: "captured", outcome: "fail" }),
+      attempt({ id: 204, algorithmId: "captured", outcome: "revealed" }),
+    ];
+    const legacyAttempts = [
+      attempt({ id: 300, algorithmId: "legacy" }),
+      attempt({ id: 301, algorithmId: "legacy" }),
+      attempt({ id: 302, algorithmId: "legacy" }),
+    ];
+    const dueAttempts = [
+      attempt({ id: 400, algorithmId: "due", outcome: "success" }),
+    ];
+
+    const rows = buildAlgorithmPerformanceRowsV2(
+      algorithms,
+      [
+        ...linearAttempts,
+        ...stalledAttempts,
+        ...capturedAttempts,
+        ...legacyAttempts,
+        ...dueAttempts,
+      ],
+      now,
+    );
+
+    const linear = rows.find((row) => row.algorithm.id === "linear");
+    expect(linear).toMatchObject({
+      attempts: 20,
+      unassistedAttempts: 20,
+      hintedAttempts: 0,
+      moveCount: 4,
+      medianMs: 13_500,
+      unassistedMedianMs: 13_500,
+      p90Ms: 21_100,
+      attemptsSincePb: 0,
+      stalled: false,
+      capturedOutcomeCount: 20,
+      capturedPassRate: 1,
+    });
+    expect(linear?.timePerMoveMs).toBeCloseTo(13_500 / 4);
+    expect(linear?.cv).not.toBeNull();
+    expect(linear?.trendSlopeMsPerAttempt).toBeLessThan(0);
+    expect(linear?.weakSpotScore).not.toBeNull();
+
+    const stalled = rows.find((row) => row.algorithm.id === "stalled");
+    expect(stalled).toMatchObject({
+      attempts: 8,
+      attemptsSincePb: 7,
+      stalled: true,
+    });
+    expect(stalled?.trendSlopeMsPerAttempt).toBeGreaterThan(0);
+
+    const captured = rows.find((row) => row.algorithm.id === "captured");
+    expect(captured).toMatchObject({
+      capturedOutcomeCount: 5,
+      capturedPassRate: 0.6,
+    });
+
+    const legacy = rows.find((row) => row.algorithm.id === "legacy");
+    expect(legacy).toMatchObject({
+      capturedOutcomeCount: 0,
+      capturedPassRate: null,
+      stalled: false,
+    });
+    expect(legacy?.weakSpotScore).not.toBeNull();
+
+    const due = rows.find((row) => row.algorithm.id === "due");
+    expect(due?.dueNow).toBe(true);
+    expect(due?.overdueDays).toBeCloseTo(2);
+    expect(due?.weakSpotScore).toBeNull();
+  });
+
+  it("recommends due, stalled, weak, and unverified algorithms", () => {
+    const algorithms = [
+      algorithm("due", {
+        target: "AB",
+        nextReviewAt: now - DAY_MS,
+        verificationStatus: "valid",
+        verifiedAlgorithm: "[R U R', D]",
+      }),
+      algorithm("stalled", {
+        target: "AC",
+        nextReviewAt: now + DAY_MS,
+        verificationStatus: "valid",
+        verifiedAlgorithm: "[R U R', D]",
+      }),
+      algorithm("weak", {
+        target: "AD",
+        nextReviewAt: now + DAY_MS,
+        verificationStatus: "valid",
+        verifiedAlgorithm: "[R U R', D]",
+      }),
+      algorithm("unverified", {
+        target: "AE",
+        nextReviewAt: now + DAY_MS,
+        algorithm: "[R U R', D]",
+      }),
+      algorithm("invalid", {
+        target: "AF",
+        nextReviewAt: now + DAY_MS,
+        verificationStatus: "invalid",
+        verifiedAlgorithm: "[R U R', D]",
+      }),
+    ];
+    const stalledTimes = [
+      8_000, 8_100, 8_200, 9_000, 10_000, 11_000, 12_000, 13_000,
+    ];
+    const attempts = [
+      attempt({ id: 1, algorithmId: "due", outcome: "success" }),
+      ...stalledTimes.map((time, index) =>
+        attempt({
+          id: 10 + index,
+          algorithmId: "stalled",
+          timestamp: now - (8 - index) * DAY_MS,
+          totalTimeMs: time,
+          outcome: "success",
+        }),
+      ),
+      ...[20_000, 21_000, 22_000].map((time, index) =>
+        attempt({
+          id: 30 + index,
+          algorithmId: "weak",
+          timestamp: now - (3 - index) * DAY_MS,
+          totalTimeMs: time,
+          hintUsed: true,
+          outcome: "success",
+        }),
+      ),
+      attempt({ id: 40, algorithmId: "unverified", outcome: "success" }),
+      attempt({ id: 41, algorithmId: "invalid", outcome: "success" }),
+    ];
+
+    const rows = buildAlgorithmPerformanceRowsV2(algorithms, attempts, now);
+    const recommendations = buildAlgorithmDrillRecommendations(rows, now);
+    expect(recommendations.map((item) => item.reason)).toEqual([
+      "due",
+      "stalled",
+      "weak",
+      "unverified-valid",
+    ]);
+    expect(recommendations.map((item) => item.algorithm.id)).toEqual([
+      "due",
+      "stalled",
+      "weak",
+      "unverified",
+    ]);
+    expect(
+      recommendations.every(
+        (item) =>
+          item.route ===
+          `/algorithms/train?alg=${encodeURIComponent(item.algorithm.id)}`,
+      ),
+    ).toBe(true);
+    expect(buildAlgorithmDrillRecommendations(rows, now, 2)).toHaveLength(2);
+  });
+
+  it("builds time distribution and method/buffer comparisons", () => {
+    const algorithms = [
+      algorithm("edge-1", {
+        method: "3style",
+        pieceType: "edge",
+        buffer: "C",
+      }),
+      algorithm("corner-1", {
+        method: "3style",
+        pieceType: "corner",
+        buffer: "A",
+      }),
+      algorithm("op-1", {
+        method: "op",
+        pieceType: "edge",
+        buffer: "C",
+      }),
+    ];
+    const attempts = [
+      attempt({ id: 1, algorithmId: "edge-1", totalTimeMs: 10_000, outcome: "success" }),
+      attempt({ id: 2, algorithmId: "edge-1", totalTimeMs: 20_000, hintUsed: true }),
+      attempt({ id: 3, algorithmId: "corner-1", totalTimeMs: 30_000, outcome: "fail" }),
+      attempt({ id: 4, algorithmId: "op-1", totalTimeMs: 40_000, outcome: "success" }),
+      attempt({ id: 5, algorithmId: "missing", totalTimeMs: 50_000, outcome: "success" }),
+      attempt({
+        id: 6,
+        trainerType: "timer",
+        algorithmId: undefined,
+        totalTimeMs: 60_000,
+      }),
+    ];
+
+    const distribution = buildAlgorithmDistribution(attempts, 2);
+    expect(distribution).toHaveLength(2);
+    expect(distribution.map((bin) => bin.count)).toEqual([2, 3]);
+    expect(distribution[0].lowerMs).toBe(10_000);
+    expect(distribution[1].upperMs).toBe(50_000);
+    expect(buildAlgorithmDistribution([])).toEqual([]);
+    expect(
+      buildAlgorithmDistribution([
+        attempt({ id: 1, totalTimeMs: 5_000 }),
+        attempt({ id: 2, totalTimeMs: 5_000 }),
+      ]),
+    ).toEqual([
+      { index: 0, lowerMs: 5_000, upperMs: 5_000, count: 2 },
+    ]);
+
+    const comparison = compareAlgorithmMethodsAndBuffers(algorithms, attempts);
+    expect(comparison.map((row) => row.key).sort()).toEqual([
+      "3style:corner:A",
+      "3style:edge:C",
+      "op:edge:C",
+      "unlinked",
+    ]);
+    const edgeGroup = comparison.find((row) => row.key === "3style:edge:C");
+    expect(edgeGroup).toMatchObject({
+      method: "3style",
+      methodLabel: METHOD_LABELS["3style"],
+      pieceType: "edge",
+      buffer: "C",
+      attempts: 2,
+      unassistedAttempts: 1,
+      hintedAttempts: 1,
+      hintRate: 0.5,
+      medianMs: 15_000,
+    });
+    expect(comparison.find((row) => row.key === "unlinked")).toMatchObject({
+      methodLabel: "Deleted algorithms",
+      attempts: 1,
+    });
+  });
+
+  it("buckets algorithm retention by interval with sample-size guards", () => {
+    const capturedNew = Array.from({ length: 30 }, (_, index) =>
+      attempt({
+        id: index + 1,
+        outcome:
+          index < 27 ? "success" : index < 29 ? "fail" : "revealed",
+        intervalBefore: 0,
+      }),
+    );
+    const capturedMature = Array.from({ length: 3 }, (_, index) =>
+      attempt({
+        id: 100 + index,
+        outcome: index === 0 ? "fail" : "success",
+        intervalBefore: 25,
+      }),
+    );
+    const uncaptured = [
+      attempt({ id: 200, outcome: "success" }),
+      attempt({ id: 201, intervalBefore: 2 }),
+      attempt({ id: 202 }),
+    ];
+
+    const retention = buildAlgorithmRetentionByInterval([
+      ...capturedNew,
+      ...capturedMature,
+      ...uncaptured,
+    ]);
+    expect(retention).toMatchObject({
+      totalCount: 36,
+      capturedCount: 33,
+    });
+    const newBucket = retention.buckets.find((bucket) => bucket.key === "new");
+    expect(newBucket).toMatchObject({
+      label: "New (0d)",
+      attempts: 30,
+      passCount: 27,
+      failCount: 2,
+      revealedCount: 1,
+      sufficient: true,
+      required: 30,
+    });
+    expect(newBucket?.passRate).toBeCloseTo(27 / 30);
+
+    const matureBucket = retention.buckets.find(
+      (bucket) => bucket.key === "21d+",
+    );
+    expect(matureBucket).toMatchObject({
+      attempts: 3,
+      passCount: 2,
+      failCount: 1,
+      sufficient: false,
+      passRate: null,
+    });
+    expect(
+      retention.buckets
+        .filter((bucket) => bucket.key !== "new" && bucket.key !== "21d+")
+        .every((bucket) => bucket.attempts === 0 && bucket.passRate === null),
+    ).toBe(true);
   });
 });

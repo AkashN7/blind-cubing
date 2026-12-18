@@ -1,4 +1,12 @@
-export type StatsRange = "all" | "7d" | "30d" | "90d" | "365d";
+export type StatsRange =
+  | "all"
+  | "7d"
+  | "30d"
+  | "90d"
+  | "365d"
+  | "week"
+  | "ytd"
+  | "custom";
 export type TimeBucketUnit = "day" | "week" | "month";
 
 export interface StatsRangeOption {
@@ -27,10 +35,13 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 export const STATS_RANGE_OPTIONS: StatsRangeOption[] = [
   { value: "all", label: "All time" },
+  { value: "week", label: "This week" },
   { value: "7d", label: "Last 7 days" },
   { value: "30d", label: "Last 30 days" },
   { value: "90d", label: "Last 90 days" },
   { value: "365d", label: "Last 365 days" },
+  { value: "ytd", label: "Year to date" },
+  { value: "custom", label: "Custom range" },
 ];
 
 export function rangeDurationMs(range: StatsRange): number | null {
@@ -48,9 +59,58 @@ export function rangeDurationMs(range: StatsRange): number | null {
   }
 }
 
+export function resolveTimeWindow(
+  range: StatsRange,
+  now = Date.now(),
+  custom?: { start?: number; end?: number },
+): TimeWindow | null {
+  switch (range) {
+    case "all":
+      return null;
+    case "week":
+      return { start: startOfWeek(now), end: now };
+    case "ytd":
+      return { start: startOfYear(now), end: now };
+    case "custom": {
+      const start = resolveCustomStart(custom?.start);
+      const end = resolveCustomEnd(custom?.end);
+      if (start === null && end === null) return null;
+      const resolvedStart = start ?? 0;
+      const resolvedEnd = end ?? now;
+      if (resolvedStart > resolvedEnd) return null;
+      return { start: resolvedStart, end: resolvedEnd };
+    }
+    default: {
+      const duration = rangeDurationMs(range);
+      return duration === null ? null : { start: now - duration, end: now };
+    }
+  }
+}
+
+export function resolveCompareWindow(
+  primary: TimeWindow | null,
+  mode: "previous" | "custom",
+  customCompare?: { start?: number; end?: number },
+  now = Date.now(),
+): TimeWindow | null {
+  if (mode === "custom") {
+    const start = resolveCustomStart(customCompare?.start);
+    const end = resolveCustomEnd(customCompare?.end);
+    if (start === null && end === null) return null;
+    const resolvedStart = start ?? 0;
+    const resolvedEnd = end ?? now;
+    if (resolvedStart > resolvedEnd) return null;
+    return { start: resolvedStart, end: resolvedEnd };
+  }
+
+  if (primary === null) return null;
+  const length = primary.end - primary.start;
+  if (length <= 0) return null;
+  return { start: primary.start - length, end: primary.start - 1 };
+}
+
 export function rangeStart(range: StatsRange, now = Date.now()): number | null {
-  const duration = rangeDurationMs(range);
-  return duration === null ? null : now - duration;
+  return resolveTimeWindow(range, now)?.start ?? null;
 }
 
 export function isInRange(
@@ -64,25 +124,26 @@ export function isInRange(
 
 export function filterByRange<T extends { timestamp: number }>(
   items: readonly T[],
-  range: StatsRange,
+  range: StatsRange | TimeWindow,
   now = Date.now(),
 ): T[] {
-  const start = rangeStart(range, now);
-  return items.filter(
-    (item) => item.timestamp <= now && (start === null || item.timestamp >= start),
-  );
+  if (typeof range !== "string") {
+    return filterByWindow(items, range);
+  }
+
+  const window = resolveTimeWindow(range, now);
+  if (window === null) {
+    return items.filter((item) => item.timestamp <= now);
+  }
+
+  return filterByWindow(items, window);
 }
 
 export function previousTimeWindow(
   range: StatsRange,
   now = Date.now(),
 ): TimeWindow | null {
-  const duration = rangeDurationMs(range);
-  if (duration === null) return null;
-  return {
-    start: now - duration * 2,
-    end: now - duration - 1,
-  };
+  return resolveCompareWindow(resolveTimeWindow(range, now), "previous");
 }
 
 export function filterByWindow<T extends { timestamp: number }>(
@@ -111,6 +172,30 @@ function startOfWeek(timestamp: number): number {
 function startOfMonth(timestamp: number): number {
   const date = new Date(timestamp);
   return new Date(date.getFullYear(), date.getMonth(), 1).getTime();
+}
+
+function startOfYear(timestamp: number): number {
+  const date = new Date(timestamp);
+  return new Date(date.getFullYear(), 0, 1).getTime();
+}
+
+function endOfDay(timestamp: number): number {
+  const date = new Date(timestamp);
+  date.setHours(0, 0, 0, 0);
+  date.setDate(date.getDate() + 1);
+  return date.getTime() - 1;
+}
+
+function resolveCustomStart(value?: number): number | null {
+  return typeof value === "number" && Number.isFinite(value)
+    ? startOfDay(value)
+    : null;
+}
+
+function resolveCustomEnd(value?: number): number | null {
+  return typeof value === "number" && Number.isFinite(value)
+    ? endOfDay(value)
+    : null;
 }
 
 function normalizeBucketStart(timestamp: number, unit: TimeBucketUnit): number {
@@ -161,24 +246,31 @@ export function chooseBucketUnit(spanMs: number): TimeBucketUnit {
 }
 
 export function buildTimeBuckets(
-  range: StatsRange,
+  range: StatsRange | TimeWindow,
   timestamps: readonly number[],
   now = Date.now(),
 ): TimeBucketSeries {
-  const rangeBegin = rangeStart(range, now);
-  const earliestTimestamp =
-    timestamps.length > 0 ? Math.min(...timestamps) : null;
+  const window = typeof range === "string" ? resolveTimeWindow(range, now) : range;
+  const rangeBegin = window?.start ?? null;
+  const rangeEnd = window?.end ?? now;
+  let earliestTimestamp: number | null = null;
+  for (const timestamp of timestamps) {
+    if (!Number.isFinite(timestamp)) continue;
+    if (earliestTimestamp === null || timestamp < earliestTimestamp) {
+      earliestTimestamp = timestamp;
+    }
+  }
   const startTimestamp = rangeBegin ?? earliestTimestamp;
 
-  if (startTimestamp === null || startTimestamp > now) {
+  if (startTimestamp === null || startTimestamp > rangeEnd) {
     return { unit: "day", buckets: [] };
   }
 
-  const unit = chooseBucketUnit(now - startTimestamp);
+  const unit = chooseBucketUnit(rangeEnd - startTimestamp);
   const buckets: TimeBucket[] = [];
   let cursor = normalizeBucketStart(startTimestamp, unit);
 
-  while (cursor <= now && buckets.length < 1000) {
+  while (cursor <= rangeEnd && buckets.length < 1000) {
     const next = nextBucketStart(cursor, unit);
     buckets.push({
       key: localKey(cursor, unit),
