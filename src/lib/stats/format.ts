@@ -69,3 +69,71 @@ export function percentChange(
   if (current === null || previous === null || previous === 0) return null;
   return ((current - previous) / previous) * 100;
 }
+
+export function percentile(values: readonly number[], p: number): number | null {
+  if (!Number.isFinite(p) || p < 0 || p > 100) return null;
+
+  const ordered = values
+    .filter((value) => Number.isFinite(value))
+    .sort((left, right) => left - right);
+  if (ordered.length === 0) return null;
+
+  const rank = (p / 100) * (ordered.length - 1);
+  const lower = Math.floor(rank);
+  const upper = Math.ceil(rank);
+  if (lower === upper) return ordered[lower];
+
+  return (
+    ordered[lower] +
+    (ordered[upper] - ordered[lower]) * (rank - lower)
+  );
+}
+
+export function interquartileRange(values: readonly number[]): number | null {
+  const p25 = percentile(values, 25);
+  const p75 = percentile(values, 75);
+  if (p25 === null || p75 === null) return null;
+  return p75 - p25;
+}
+
+export function coefficientOfVariation(
+  values: readonly number[],
+): number | null {
+  const finiteValues = values.filter((value) => Number.isFinite(value));
+  if (finiteValues.length < 2) return null;
+
+  const mean = average(finiteValues);
+  if (mean === null || mean === 0) return null;
+
+  const deviation = standardDeviation(finiteValues);
+  if (deviation === null) return null;
+
+  return deviation / mean;
+}
+
+export function percentagePointChange(
+  currentRate: number | null,
+  previousRate: number | null,
+): number | null {
+  if (
+    currentRate === null ||
+    previousRate === null ||
+    !Number.isFinite(currentRate) ||
+    !Number.isFinite(previousRate)
+  ) {
+    return null;
+  }
+
+  return (currentRate - previousRate) * 100;
+}
+
+export function formatPercentagePointDelta(
+  points: number | null,
+  digits = 1,
+): string {
+  if (points === null || !Number.isFinite(points)) return "--";
+
+  const rounded = Number(points.toFixed(digits));
+  const sign = rounded > 0 ? "+" : rounded < 0 ? "-" : "";
+  return `${sign}${Math.abs(rounded).toFixed(digits)} pp`;
+}

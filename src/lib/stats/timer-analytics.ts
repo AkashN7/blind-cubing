@@ -2,15 +2,24 @@ import type { Penalty, Session, Solve, TimerMode } from "@/db/database";
 import {
   applyPenaltyToTime,
   calculateAverageOfN,
+  calculateMeanOf3,
   summarizeTimerStats,
   type TimerStatsSummary,
 } from "@/lib/timer/solve-stats";
 import {
   average,
+  coefficientOfVariation,
   median,
   percentChange,
+  percentile,
   standardDeviation,
 } from "./format";
+import {
+  checkSampleSize,
+  MIN_P99_N,
+  MIN_PERCENTILES_N,
+  MIN_TIME_OF_DAY_N,
+} from "./sample-size";
 import {
   buildTimeBuckets,
   filterByRange,
@@ -18,6 +27,9 @@ import {
   type StatsRange,
   type TimeBucketUnit,
 } from "./time-range";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+export const DEFAULT_SITTING_GAP_MS = 45 * 60 * 1000;
 
 export interface TimerModeSummary extends TimerStatsSummary {
   medianMs: number | null;
@@ -38,8 +50,17 @@ export interface TimerAttemptPoint {
   penalty: Penalty;
   dnf: boolean;
   rollingMeanMs: number | null;
+  rollingMedianMs: number | null;
+  rollingP25Ms: number | null;
+  rollingP75Ms: number | null;
+  mo3Ms: number | null;
   ao5Ms: number | null;
   ao12Ms: number | null;
+  ao50Ms: number | null;
+  ao100Ms: number | null;
+  isSinglePb: boolean;
+  isAo5Pb: boolean;
+  isAo12Pb: boolean;
 }
 
 export interface TimerSplitPoint {
@@ -170,32 +191,87 @@ function downsample<T>(items: readonly T[], maxPoints: number): T[] {
   return result;
 }
 
+function selectEvenly(indices: readonly number[], count: number): number[] {
+  if (count <= 0 || indices.length === 0) return [];
+  if (count >= indices.length) return [...indices];
+  if (count === 1) return [indices[Math.floor((indices.length - 1) / 2)]];
+  const selected: number[] = [];
+  const step = (indices.length - 1) / (count - 1);
+  for (let position = 0; position < count; position += 1) {
+    selected.push(indices[Math.round(position * step)]);
+  }
+  return Array.from(new Set(selected));
+}
+
+function downsamplePreservingPinned<T>(
+  items: readonly T[],
+  maxPoints: number,
+  isPinned: (item: T) => boolean,
+): T[] {
+  if (items.length <= maxPoints || maxPoints < 2) return [...items];
+  const pinnedIndices: number[] = [];
+  const unpinnedIndices: number[] = [];
+  items.forEach((item, index) => {
+    if (isPinned(item)) {
+      pinnedIndices.push(index);
+    } else {
+      unpinnedIndices.push(index);
+    }
+  });
+  if (pinnedIndices.length === 0) return downsample(items, maxPoints);
+  if (pinnedIndices.length >= maxPoints) {
+    return pinnedIndices.map((index) => items[index]);
+  }
+  const selected = selectEvenly(
+    unpinnedIndices,
+    maxPoints - pinnedIndices.length,
+  );
+  return [...pinnedIndices, ...selected]
+    .sort((left, right) => left - right)
+    .map((index) => items[index]);
+}
+
 function finiteOrNull(value: number | null): number | null {
   return value !== null && Number.isFinite(value) ? value : null;
 }
 
-export function buildTimerAttemptSeries(
-  solves: readonly Solve[],
-  mode?: TimerMode,
-  maxPoints = 400,
+function buildAttemptPoints(
+  ordered: readonly Solve[],
+  effectiveTimes: readonly number[],
 ): TimerAttemptPoint[] {
-  const ordered = sortChronologically(filterByMode(solves, mode));
-  const effectiveTimes = ordered.map((solve) =>
-    applyPenaltyToTime(solve.totalTimeMs, solve.penalty),
-  );
+  let bestSingle: number | null = null;
+  let bestAo5: number | null = null;
+  let bestAo12: number | null = null;
 
-  const points = ordered.map((solve, index) => {
+  return ordered.map((solve, index) => {
+    const prefix = effectiveTimes.slice(0, index + 1);
     const effectiveMs = effectiveTimes[index];
-    const rollingWindow = effectiveTimes
-      .slice(Math.max(0, index - 11), index + 1)
+    const rollingWindow = prefix
+      .slice(Math.max(0, index - 11))
       .filter((value) => Number.isFinite(value) && value > 0);
     const rollingMeanMs = average(rollingWindow);
-    const ao5Ms = finiteOrNull(
-      calculateAverageOfN(effectiveTimes.slice(0, index + 1), 5),
-    );
-    const ao12Ms = finiteOrNull(
-      calculateAverageOfN(effectiveTimes.slice(0, index + 1), 12),
-    );
+    const rollingMedianMs = median(rollingWindow);
+    const rollingP25Ms = percentile(rollingWindow, 25);
+    const rollingP75Ms = percentile(rollingWindow, 75);
+    const mo3Ms = finiteOrNull(calculateMeanOf3(prefix));
+    const ao5Ms = finiteOrNull(calculateAverageOfN(prefix, 5));
+    const ao12Ms = finiteOrNull(calculateAverageOfN(prefix, 12));
+    const ao50Ms = finiteOrNull(calculateAverageOfN(prefix, 50));
+    const ao100Ms = finiteOrNull(calculateAverageOfN(prefix, 100));
+
+    const isSinglePb =
+      Number.isFinite(effectiveMs) &&
+      effectiveMs > 0 &&
+      (bestSingle === null || effectiveMs < bestSingle);
+    if (isSinglePb) bestSingle = effectiveMs;
+
+    const isAo5Pb =
+      ao5Ms !== null && (bestAo5 === null || ao5Ms < bestAo5);
+    if (isAo5Pb) bestAo5 = ao5Ms;
+
+    const isAo12Pb =
+      ao12Ms !== null && (bestAo12 === null || ao12Ms < bestAo12);
+    if (isAo12Pb) bestAo12 = ao12Ms;
 
     return {
       index: index + 1,
@@ -209,12 +285,36 @@ export function buildTimerAttemptSeries(
       penalty: solve.penalty,
       dnf: solve.penalty === "DNF",
       rollingMeanMs,
+      rollingMedianMs,
+      rollingP25Ms,
+      rollingP75Ms,
+      mo3Ms,
       ao5Ms,
       ao12Ms,
+      ao50Ms,
+      ao100Ms,
+      isSinglePb,
+      isAo5Pb,
+      isAo12Pb,
     } satisfies TimerAttemptPoint;
   });
+}
 
-  return downsample(points, maxPoints);
+export function buildTimerAttemptSeries(
+  solves: readonly Solve[],
+  mode?: TimerMode,
+  maxPoints = 400,
+): TimerAttemptPoint[] {
+  const ordered = sortChronologically(filterByMode(solves, mode));
+  const effectiveTimes = ordered.map((solve) =>
+    applyPenaltyToTime(solve.totalTimeMs, solve.penalty),
+  );
+  const points = buildAttemptPoints(ordered, effectiveTimes);
+  return downsamplePreservingPinned(
+    points,
+    maxPoints,
+    (point) => point.isSinglePb || point.isAo5Pb || point.isAo12Pb,
+  );
 }
 
 export function buildTimerSplitSeries(
@@ -391,4 +491,666 @@ export function calculateTimerTrendPercent(
   const previous = values.slice(-24, -12);
   if (previous.length < 3) return null;
   return percentChange(average(recent), average(previous));
+}
+
+function guardedPercentile(
+  values: readonly number[],
+  p: number,
+  required: number,
+): number | null {
+  if (!checkSampleSize(values.length, required).sufficient) return null;
+  return percentile(values, p);
+}
+
+function guardedIqr(values: readonly number[]): number | null {
+  if (!checkSampleSize(values.length, MIN_PERCENTILES_N).sufficient) {
+    return null;
+  }
+  const p25 = percentile(values, 25);
+  const p75 = percentile(values, 75);
+  if (p25 === null || p75 === null) return null;
+  return p75 - p25;
+}
+
+export interface TimerRiskSummary {
+  sampleSize: number;
+  totalCount: number;
+  dnfRate: number | null;
+  p10Ms: number | null;
+  p25Ms: number | null;
+  p50Ms: number | null;
+  p75Ms: number | null;
+  p90Ms: number | null;
+  p95Ms: number | null;
+  p99Ms: number | null;
+  iqrMs: number | null;
+  cv: number | null;
+  p90ToP50Ratio: number | null;
+  blowUpThresholdMs: number | null;
+  blowUpRate: number | null;
+  tailLossMs: number | null;
+  currentDnfFreeStreak: number;
+  bestDnfFreeStreak: number;
+  cleanRoundProbability: number | null;
+  maxDnfCluster: number;
+}
+
+export function summarizeTimerRisk(
+  solves: readonly Solve[],
+  mode?: TimerMode,
+): TimerRiskSummary {
+  const ordered = sortChronologically(filterByMode(solves, mode));
+  const validTimes = validEffectiveTimes(ordered);
+  const p10Ms = guardedPercentile(validTimes, 10, MIN_PERCENTILES_N);
+  const p25Ms = guardedPercentile(validTimes, 25, MIN_PERCENTILES_N);
+  const p50Ms = guardedPercentile(validTimes, 50, MIN_PERCENTILES_N);
+  const p75Ms = guardedPercentile(validTimes, 75, MIN_PERCENTILES_N);
+  const p90Ms = guardedPercentile(validTimes, 90, MIN_PERCENTILES_N);
+  const p95Ms = guardedPercentile(validTimes, 95, MIN_PERCENTILES_N);
+  const p99Ms = guardedPercentile(validTimes, 99, MIN_P99_N);
+  const medianMs = median(validTimes);
+  const meanMs = average(validTimes);
+  const blowUpThresholdMs =
+    medianMs === null ? null : medianMs * 1.5;
+  const blowUpCount =
+    blowUpThresholdMs === null
+      ? 0
+      : validTimes.filter((value) => value > blowUpThresholdMs).length;
+
+  let dnfCount = 0;
+  let currentDnfFreeStreak = 0;
+  let bestDnfFreeStreak = 0;
+  let dnfCluster = 0;
+  let maxDnfCluster = 0;
+  for (const solve of ordered) {
+    if (solve.penalty === "DNF") {
+      dnfCount += 1;
+      currentDnfFreeStreak = 0;
+      dnfCluster += 1;
+      maxDnfCluster = Math.max(maxDnfCluster, dnfCluster);
+    } else {
+      currentDnfFreeStreak += 1;
+      bestDnfFreeStreak = Math.max(
+        bestDnfFreeStreak,
+        currentDnfFreeStreak,
+      );
+      dnfCluster = 0;
+    }
+  }
+  const dnfRate = ordered.length > 0 ? dnfCount / ordered.length : null;
+
+  return {
+    sampleSize: validTimes.length,
+    totalCount: ordered.length,
+    dnfRate,
+    p10Ms,
+    p25Ms,
+    p50Ms,
+    p75Ms,
+    p90Ms,
+    p95Ms,
+    p99Ms,
+    iqrMs: guardedIqr(validTimes),
+    cv: coefficientOfVariation(validTimes),
+    p90ToP50Ratio:
+      p90Ms !== null && p50Ms !== null && p50Ms > 0 ? p90Ms / p50Ms : null,
+    blowUpThresholdMs,
+    blowUpRate:
+      blowUpThresholdMs !== null && validTimes.length > 0
+        ? blowUpCount / validTimes.length
+        : null,
+    tailLossMs:
+      meanMs !== null && medianMs !== null ? meanMs - medianMs : null,
+    currentDnfFreeStreak,
+    bestDnfFreeStreak,
+    cleanRoundProbability:
+      dnfRate === null ? null : (1 - dnfRate) ** 3,
+    maxDnfCluster,
+  };
+}
+
+export interface MemoExecScatterPoint {
+  index: number;
+  solveId?: number;
+  timestamp: number;
+  memoTimeMs: number;
+  execTimeMs: number;
+  dnf: boolean;
+  penalty: Penalty;
+}
+
+export interface MemoExecDecomposition {
+  sampleSize: number;
+  memoMedianMs: number | null;
+  memoP90Ms: number | null;
+  memoIqrMs: number | null;
+  memoCv: number | null;
+  execMedianMs: number | null;
+  execP90Ms: number | null;
+  execIqrMs: number | null;
+  execCv: number | null;
+  memoShareMedian: number | null;
+  memoShareTrendSlope: number | null;
+  pearsonR: number | null;
+  scatterPoints: MemoExecScatterPoint[];
+}
+
+function linearSlope(
+  xs: readonly number[],
+  ys: readonly number[],
+): number | null {
+  if (xs.length !== ys.length || xs.length < 2) return null;
+  const meanX = average(xs);
+  const meanY = average(ys);
+  if (meanX === null || meanY === null) return null;
+
+  let numerator = 0;
+  let denominator = 0;
+  for (let index = 0; index < xs.length; index += 1) {
+    const dx = xs[index] - meanX;
+    numerator += dx * (ys[index] - meanY);
+    denominator += dx * dx;
+  }
+  return denominator > 0 ? numerator / denominator : null;
+}
+
+function pearsonCorrelation(
+  xs: readonly number[],
+  ys: readonly number[],
+): number | null {
+  if (xs.length !== ys.length || xs.length < 2) return null;
+  const meanX = average(xs);
+  const meanY = average(ys);
+  if (meanX === null || meanY === null) return null;
+
+  let numerator = 0;
+  let sumX2 = 0;
+  let sumY2 = 0;
+  for (let index = 0; index < xs.length; index += 1) {
+    const dx = xs[index] - meanX;
+    const dy = ys[index] - meanY;
+    numerator += dx * dy;
+    sumX2 += dx * dx;
+    sumY2 += dy * dy;
+  }
+  if (sumX2 === 0 || sumY2 === 0) return null;
+  const r = numerator / Math.sqrt(sumX2 * sumY2);
+  return Math.max(-1, Math.min(1, r));
+}
+
+export function summarizeMemoExecDecomposition(
+  solves: readonly Solve[],
+): MemoExecDecomposition {
+  const ordered = sortChronologically(solves).filter(
+    (solve) =>
+      classifyTimerMode(solve) === "multi" &&
+      Number.isFinite(solve.memoTimeMs) &&
+      Number.isFinite(solve.execTimeMs) &&
+      (solve.memoTimeMs ?? 0) > 0 &&
+      (solve.execTimeMs ?? 0) > 0,
+  );
+  const memoTimes = ordered.map((solve) => solve.memoTimeMs as number);
+  const execTimes = ordered.map((solve) => solve.execTimeMs as number);
+  const memoShares = ordered.map((_, index) => {
+    const memo = memoTimes[index];
+    const exec = execTimes[index];
+    return memo / (memo + exec);
+  });
+  const solveIndices = ordered.map((_, index) => index);
+
+  return {
+    sampleSize: ordered.length,
+    memoMedianMs: median(memoTimes),
+    memoP90Ms: guardedPercentile(memoTimes, 90, MIN_PERCENTILES_N),
+    memoIqrMs: guardedIqr(memoTimes),
+    memoCv: coefficientOfVariation(memoTimes),
+    execMedianMs: median(execTimes),
+    execP90Ms: guardedPercentile(execTimes, 90, MIN_PERCENTILES_N),
+    execIqrMs: guardedIqr(execTimes),
+    execCv: coefficientOfVariation(execTimes),
+    memoShareMedian: median(memoShares),
+    memoShareTrendSlope: linearSlope(solveIndices, memoShares),
+    pearsonR: pearsonCorrelation(memoTimes, execTimes),
+    scatterPoints: ordered.map((solve, index) => ({
+      index: index + 1,
+      solveId: solve.id,
+      timestamp: solve.timestamp,
+      memoTimeMs: memoTimes[index],
+      execTimeMs: execTimes[index],
+      dnf: solve.penalty === "DNF",
+      penalty: solve.penalty,
+    })),
+  };
+}
+
+export interface SittingSummary {
+  sittingIndex: number;
+  startedAt: number;
+  endedAt: number;
+  solveCount: number;
+  validCount: number;
+  dnfCount: number;
+  medianMs: number | null;
+  bestMs: number | null;
+  gapBeforeMs: number | null;
+}
+
+function splitSittingGroups(
+  solves: readonly Solve[],
+  gapMs: number,
+): Solve[][] {
+  const ordered = sortChronologically(solves);
+  const groups: Solve[][] = [];
+  let previousTimestamp: number | null = null;
+
+  for (const solve of ordered) {
+    if (
+      groups.length === 0 ||
+      previousTimestamp === null ||
+      solve.timestamp - previousTimestamp > gapMs
+    ) {
+      groups.push([solve]);
+    } else {
+      groups[groups.length - 1].push(solve);
+    }
+    previousTimestamp = solve.timestamp;
+  }
+
+  return groups;
+}
+
+export function groupTimerSittings(
+  solves: readonly Solve[],
+  gapMs = DEFAULT_SITTING_GAP_MS,
+): SittingSummary[] {
+  const groups = splitSittingGroups(solves, gapMs);
+  let previousEnd: number | null = null;
+
+  return groups.map((group, index) => {
+    const validTimes = validEffectiveTimes(group);
+    const dnfCount = group.filter(
+      (solve) => solve.penalty === "DNF",
+    ).length;
+    const startedAt = group[0].timestamp;
+    const endedAt = group[group.length - 1].timestamp;
+    const summary: SittingSummary = {
+      sittingIndex: index + 1,
+      startedAt,
+      endedAt,
+      solveCount: group.length,
+      validCount: validTimes.length,
+      dnfCount,
+      medianMs: median(validTimes),
+      bestMs:
+        validTimes.length > 0
+          ? validTimes.reduce((best, value) => Math.min(best, value), validTimes[0])
+          : null,
+      gapBeforeMs:
+        index === 0 || previousEnd === null ? null : startedAt - previousEnd,
+    };
+    previousEnd = endedAt;
+    return summary;
+  });
+}
+
+export interface SittingWarmUpPoint {
+  solveIndex: number;
+  count: number;
+  validCount: number;
+  dnfCount: number;
+  medianMs: number | null;
+  dnfRate: number;
+}
+
+export interface OptimalSittingLength {
+  solveCount: number;
+  sittingCount: number;
+  validCount: number;
+  medianMs: number | null;
+}
+
+export interface SittingDynamics {
+  sittingCount: number;
+  warmUpCurve: SittingWarmUpPoint[];
+  fatigueSlopeMsPerSolve: number | null;
+  optimalSittingLength: OptimalSittingLength | null;
+  timeSinceLastSittingMs: number | null;
+}
+
+export function analyzeSittingDynamics(
+  solves: readonly Solve[],
+  gapMs = DEFAULT_SITTING_GAP_MS,
+  now = Date.now(),
+): SittingDynamics {
+  const ordered = sortChronologically(solves);
+  const groups = splitSittingGroups(ordered, gapMs);
+  const maxSittingLength = groups.reduce(
+    (maximum, group) => Math.max(maximum, group.length),
+    0,
+  );
+  const warmUpCurve: SittingWarmUpPoint[] = [];
+
+  for (let position = 1; position <= maxSittingLength; position += 1) {
+    const positionSolves = groups
+      .map((group) => group[position - 1])
+      .filter((solve): solve is Solve => solve !== undefined);
+    const validTimes = validEffectiveTimes(positionSolves);
+    const dnfCount = positionSolves.filter(
+      (solve) => solve.penalty === "DNF",
+    ).length;
+    warmUpCurve.push({
+      solveIndex: position,
+      count: positionSolves.length,
+      validCount: validTimes.length,
+      dnfCount,
+      medianMs: median(validTimes),
+      dnfRate:
+        positionSolves.length > 0 ? dnfCount / positionSolves.length : 0,
+    });
+  }
+
+  const fatiguePoints = warmUpCurve.filter(
+    (point): point is SittingWarmUpPoint & { medianMs: number } =>
+      point.solveIndex > 3 && point.medianMs !== null,
+  );
+  const fatigueSlopeMsPerSolve = linearSlope(
+    fatiguePoints.map((point) => point.solveIndex),
+    fatiguePoints.map((point) => point.medianMs),
+  );
+
+  const lengths = new Map<number, { sittingCount: number; solves: Solve[] }>();
+  for (const group of groups) {
+    const entry = lengths.get(group.length) ?? {
+      sittingCount: 0,
+      solves: [],
+    };
+    entry.sittingCount += 1;
+    entry.solves.push(...group);
+    lengths.set(group.length, entry);
+  }
+  let optimalSittingLength: OptimalSittingLength | null = null;
+  let bestMedian = Number.POSITIVE_INFINITY;
+  for (const [solveCount, entry] of lengths) {
+    const validTimes = validEffectiveTimes(entry.solves);
+    const medianMs = median(validTimes);
+    if (medianMs === null) continue;
+    const candidate: OptimalSittingLength = {
+      solveCount,
+      sittingCount: entry.sittingCount,
+      validCount: validTimes.length,
+      medianMs,
+    };
+    if (
+      medianMs < bestMedian ||
+      (medianMs === bestMedian &&
+        optimalSittingLength !== null &&
+        (entry.sittingCount > optimalSittingLength.sittingCount ||
+          (entry.sittingCount === optimalSittingLength.sittingCount &&
+            solveCount < optimalSittingLength.solveCount)))
+    ) {
+      bestMedian = medianMs;
+      optimalSittingLength = candidate;
+    }
+  }
+
+  const lastSitting = groups[groups.length - 1];
+  const lastSolve = lastSitting?.[lastSitting.length - 1];
+  const timeSinceLastSittingMs =
+    lastSolve === undefined ? null : Math.max(0, now - lastSolve.timestamp);
+
+  return {
+    sittingCount: groups.length,
+    warmUpCurve,
+    fatigueSlopeMsPerSolve,
+    optimalSittingLength,
+    timeSinceLastSittingMs,
+  };
+}
+
+export interface TimerTimeOfDayHourBucket {
+  hour: number;
+  count: number;
+  validCount: number;
+  medianMs: number | null;
+  dnfRate: number;
+}
+
+export interface TimerTimeOfDayWeekdayBucket {
+  weekday: number;
+  count: number;
+  validCount: number;
+  medianMs: number | null;
+  dnfRate: number;
+}
+
+export interface TimerTimeOfDayAnalysis {
+  hours: TimerTimeOfDayHourBucket[];
+  weekdays: TimerTimeOfDayWeekdayBucket[];
+  bestHour: number | null;
+}
+
+interface RawTimeBucket {
+  times: number[];
+  count: number;
+  dnfCount: number;
+}
+
+function emptyRawTimeBucket(): RawTimeBucket {
+  return { times: [], count: 0, dnfCount: 0 };
+}
+
+function finalizeTimeBucket(bucket: RawTimeBucket): {
+  count: number;
+  validCount: number;
+  medianMs: number | null;
+  dnfRate: number;
+} {
+  return {
+    count: bucket.count,
+    validCount: bucket.times.length,
+    medianMs: median(bucket.times),
+    dnfRate: bucket.count > 0 ? bucket.dnfCount / bucket.count : 0,
+  };
+}
+
+export function analyzeTimerTimeOfDay(
+  solves: readonly Solve[],
+): TimerTimeOfDayAnalysis {
+  const hourRaw = Array.from({ length: 24 }, () => emptyRawTimeBucket());
+  const weekdayRaw = Array.from({ length: 7 }, () => emptyRawTimeBucket());
+
+  for (const solve of solves) {
+    const date = new Date(solve.timestamp);
+    const hourBucket = hourRaw[date.getHours()];
+    const weekdayBucket = weekdayRaw[date.getDay()];
+    const effective = applyPenaltyToTime(solve.totalTimeMs, solve.penalty);
+    const dnf = solve.penalty === "DNF";
+
+    for (const bucket of [hourBucket, weekdayBucket]) {
+      bucket.count += 1;
+      if (dnf) bucket.dnfCount += 1;
+      if (Number.isFinite(effective) && effective > 0) {
+        bucket.times.push(effective);
+      }
+    }
+  }
+
+  const hours: TimerTimeOfDayHourBucket[] = hourRaw.map((bucket, hour) => ({
+    hour,
+    ...finalizeTimeBucket(bucket),
+  }));
+  const weekdays: TimerTimeOfDayWeekdayBucket[] = weekdayRaw.map(
+    (bucket, weekday) => ({
+      weekday,
+      ...finalizeTimeBucket(bucket),
+    }),
+  );
+
+  let bestHour: number | null = null;
+  let bestMedian = Number.POSITIVE_INFINITY;
+  for (const bucket of hours) {
+    if (!checkSampleSize(bucket.validCount, MIN_TIME_OF_DAY_N).sufficient) {
+      continue;
+    }
+    if (bucket.medianMs === null) continue;
+    if (bucket.medianMs < bestMedian) {
+      bestMedian = bucket.medianMs;
+      bestHour = bucket.hour;
+    }
+  }
+
+  return { hours, weekdays, bestHour };
+}
+
+export type TimerMilestoneKind =
+  | "single"
+  | "mo3"
+  | "ao5"
+  | "ao12"
+  | "ao50"
+  | "ao100";
+
+const TIMER_MILESTONE_KINDS: readonly TimerMilestoneKind[] = [
+  "single",
+  "mo3",
+  "ao5",
+  "ao12",
+  "ao50",
+  "ao100",
+];
+
+const MILESTONE_KIND_ORDER: Record<TimerMilestoneKind, number> = {
+  single: 0,
+  mo3: 1,
+  ao5: 2,
+  ao12: 3,
+  ao50: 4,
+  ao100: 5,
+};
+
+export interface TimerPbMilestone {
+  kind: TimerMilestoneKind;
+  valueMs: number;
+  timestamp: number;
+  dayKey: string;
+  solveIndex: number;
+  solvesSinceLastPb: number | null;
+  daysSinceLastPb: number | null;
+}
+
+export interface TimerSubXMilestone {
+  thresholdMs: number;
+  label: string;
+  valueMs: number;
+  timestamp: number;
+  dayKey: string;
+  solveIndex: number;
+}
+
+export interface TimerMilestones {
+  pbHistory: TimerPbMilestone[];
+  subXMilestones: TimerSubXMilestone[];
+}
+
+function localDayKey(timestamp: number): string {
+  const date = new Date(timestamp);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function buildRollingValues(
+  effectiveTimes: readonly number[],
+  count: number,
+  mode: "mean" | "wca",
+): (number | null)[] {
+  return effectiveTimes.map((_, index) => {
+    if (index + 1 < count) return null;
+    const prefix = effectiveTimes.slice(0, index + 1);
+    const raw =
+      mode === "mean"
+        ? calculateMeanOf3(prefix)
+        : calculateAverageOfN(prefix, count);
+    return finiteOrNull(raw);
+  });
+}
+
+function buildPbHistoryForKind(
+  kind: TimerMilestoneKind,
+  ordered: readonly Solve[],
+  values: readonly (number | null)[],
+): TimerPbMilestone[] {
+  const records: TimerPbMilestone[] = [];
+  let best: number | null = null;
+  let previous: TimerPbMilestone | null = null;
+
+  values.forEach((value, index) => {
+    if (value === null || !Number.isFinite(value) || value <= 0) return;
+    if (best !== null && value >= best) return;
+    best = value;
+    const timestamp = ordered[index].timestamp;
+    const current: TimerPbMilestone = {
+      kind,
+      valueMs: value,
+      timestamp,
+      dayKey: localDayKey(timestamp),
+      solveIndex: index + 1,
+      solvesSinceLastPb:
+        previous === null ? null : index + 1 - previous.solveIndex,
+      daysSinceLastPb:
+        previous === null
+          ? null
+          : (timestamp - previous.timestamp) / DAY_MS,
+    };
+    records.push(current);
+    previous = current;
+  });
+
+  return records;
+}
+
+export function buildTimerMilestones(
+  solves: readonly Solve[],
+): TimerMilestones {
+  const ordered = sortChronologically(solves);
+  const effectiveTimes = ordered.map((solve) =>
+    applyPenaltyToTime(solve.totalTimeMs, solve.penalty),
+  );
+  const singleValues = effectiveTimes.map((value) =>
+    Number.isFinite(value) && value > 0 ? value : null,
+  );
+  const valuesByKind: Record<TimerMilestoneKind, (number | null)[]> = {
+    single: singleValues,
+    mo3: buildRollingValues(effectiveTimes, 3, "mean"),
+    ao5: buildRollingValues(effectiveTimes, 5, "wca"),
+    ao12: buildRollingValues(effectiveTimes, 12, "wca"),
+    ao50: buildRollingValues(effectiveTimes, 50, "wca"),
+    ao100: buildRollingValues(effectiveTimes, 100, "wca"),
+  };
+  const pbHistory = TIMER_MILESTONE_KINDS.flatMap((kind) =>
+    buildPbHistoryForKind(kind, ordered, valuesByKind[kind]),
+  ).sort(
+    (left, right) =>
+      left.timestamp - right.timestamp ||
+      MILESTONE_KIND_ORDER[left.kind] - MILESTONE_KIND_ORDER[right.kind] ||
+      left.solveIndex - right.solveIndex,
+  );
+
+  const subXMilestones: TimerSubXMilestone[] = [];
+  for (const thresholdMs of [120_000, 90_000, 60_000, 45_000, 30_000]) {
+    const index = effectiveTimes.findIndex(
+      (value) =>
+        Number.isFinite(value) && value > 0 && value < thresholdMs,
+    );
+    if (index === -1) continue;
+    const timestamp = ordered[index].timestamp;
+    subXMilestones.push({
+      thresholdMs,
+      label: `Sub-${thresholdMs / 1000}s`,
+      valueMs: effectiveTimes[index],
+      timestamp,
+      dayKey: localDayKey(timestamp),
+      solveIndex: index + 1,
+    });
+  }
+
+  return { pbHistory, subXMilestones };
 }

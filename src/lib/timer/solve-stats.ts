@@ -52,12 +52,52 @@ export function calculateAo5(solves: readonly number[]): number | null {
   return calculateAverageOfN(solves, 5);
 }
 
+export function calculateMeanOf3(solves: readonly number[]): number | null {
+  if (solves.length < 3) return null;
+
+  const window = solves.slice(-3);
+  if (window.some((value) => !Number.isFinite(value))) {
+    return Number.POSITIVE_INFINITY;
+  }
+
+  return window.reduce((sum, value) => sum + value, 0) / window.length;
+}
+
+export function calculateAo50(solves: readonly number[]): number | null {
+  return calculateAverageOfN(solves, 50);
+}
+
 export function calculateAo12(solves: readonly number[]): number | null {
   return calculateAverageOfN(solves, 12);
 }
 
 export function calculateAo100(solves: readonly number[]): number | null {
   return calculateAverageOfN(solves, 100);
+}
+
+export function calculateBestRollingAverage(
+  effectiveTimes: readonly number[],
+  count: number,
+  mode: "wca" | "mean" = "wca",
+): { value: number; endIndex: number } | null {
+  if (!Number.isInteger(count) || count <= 0) return null;
+  if (effectiveTimes.length < count) return null;
+  if (mode === "wca" && count < 3) return null;
+
+  let best: { value: number; endIndex: number } | null = null;
+  for (let endIndex = count - 1; endIndex < effectiveTimes.length; endIndex += 1) {
+    const window = effectiveTimes.slice(endIndex - count + 1, endIndex + 1);
+    const value =
+      mode === "mean"
+        ? averageOf(window)
+        : calculateAverageOfN(window, count);
+    if (value === null || !Number.isFinite(value)) continue;
+    if (best === null || value < best.value) {
+      best = { value, endIndex };
+    }
+  }
+
+  return best ?? { value: Number.POSITIVE_INFINITY, endIndex: count - 1 };
 }
 
 function orderSolves(solves: readonly TimerSolveLike[]): TimerSolveLike[] {
