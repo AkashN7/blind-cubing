@@ -1,5 +1,12 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import {
+  MemoryRouter,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+} from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   Algorithm,
@@ -8,15 +15,15 @@ import type {
   Session,
   Solve,
 } from "@/db/database";
-import type { StatsData } from "./stats-data";
+import type { StatsQueryData } from "@/lib/stats/queries";
 import { StatsPage } from "./StatsPage";
 
-const { liveQueryMock } = vi.hoisted(() => ({
-  liveQueryMock: vi.fn(),
+const { useStatsDataMock } = vi.hoisted(() => ({
+  useStatsDataMock: vi.fn(),
 }));
 
-vi.mock("dexie-react-hooks", () => ({
-  useLiveQuery: () => liveQueryMock(),
+vi.mock("@/lib/stats/queries", () => ({
+  useStatsData: (filters: unknown) => useStatsDataMock(filters),
 }));
 
 vi.mock("@/stores/settings-store", () => ({
@@ -160,19 +167,77 @@ const algorithmSession: Session = {
   lastUsedAt: now,
 };
 
-const populatedData: StatsData = {
+const populatedQueryData: StatsQueryData = {
   timerSolves,
   algorithmAttempts: [algorithmAttempt],
   sessions: [session, algorithmSession],
   memoPairs,
   algorithms: [algorithm],
   memoReviews,
+  scrambleAttempts: [],
+  cubieAttempts: [],
+  subsets: [],
+  goals: [],
 };
+
+function LocationProbe() {
+  const location = useLocation();
+  return <div data-testid="location-search">{location.search}</div>;
+}
+
+function HistoryButtons() {
+  const navigate = useNavigate();
+  return (
+    <>
+      <button type="button" onClick={() => navigate(-1)}>
+        Back
+      </button>
+      <button type="button" onClick={() => navigate(1)}>
+        Forward
+      </button>
+    </>
+  );
+}
+
+function renderStatsPage(
+  initialEntry = "/stats",
+  options: { withHistory?: boolean; container?: HTMLElement } = {},
+) {
+  return render(
+    <MemoryRouter initialEntries={[initialEntry]}>
+      <Routes>
+        <Route
+          path="/stats"
+          element={
+            <>
+              <StatsPage />
+              <LocationProbe />
+              {options.withHistory && <HistoryButtons />}
+            </>
+          }
+        />
+        <Route path="*" element={<LocationProbe />} />
+      </Routes>
+    </MemoryRouter>,
+    options.container ? { container: options.container } : undefined,
+  );
+}
+
+function searchParam(name: string): string | null {
+  return new URLSearchParams(
+    screen.getByTestId("location-search").textContent ?? "",
+  ).get(name);
+}
 
 describe("StatsPage", () => {
   beforeEach(() => {
-    liveQueryMock.mockReset();
-    liveQueryMock.mockReturnValue(populatedData);
+    localStorage.clear();
+    Element.prototype.hasPointerCapture = () => false;
+    Element.prototype.setPointerCapture = () => {};
+    Element.prototype.releasePointerCapture = () => {};
+    Element.prototype.scrollIntoView = () => {};
+    useStatsDataMock.mockReset();
+    useStatsDataMock.mockReturnValue(populatedQueryData);
     vi.stubGlobal(
       "ResizeObserver",
       class {
@@ -185,12 +250,12 @@ describe("StatsPage", () => {
 
   it("navigates all sections and opens read-only solve details", async () => {
     const user = userEvent.setup();
-    render(<StatsPage />);
+    renderStatsPage();
 
     expect(await screen.findByText("Training activity")).toBeTruthy();
     expect(screen.getByTestId("training-chart")).toBeTruthy();
 
-    await user.click(screen.getByRole("tab", { name: "Timer" }));
+    await user.click(screen.getByRole("tab", { name: "Solves" }));
     expect(await screen.findByText("Attempt progression")).toBeTruthy();
     expect(screen.getByText("Single-phase (1)")).toBeTruthy();
     expect(screen.getByText("Memo / execution (1)")).toBeTruthy();
@@ -221,9 +286,26 @@ describe("StatsPage", () => {
     ).toBeNull();
   });
 
+  it("renders Scramble and Cubie placeholder tabs", async () => {
+    const user = userEvent.setup();
+    renderStatsPage();
+
+    await user.click(screen.getByRole("tab", { name: "Scramble" }));
+    expect(await screen.findByText("Collecting data")).toBeTruthy();
+    expect(
+      screen.getByText(/Scramble verification accuracy/),
+    ).toBeTruthy();
+
+    await user.click(screen.getByRole("tab", { name: "Cubie" }));
+    expect(await screen.findByText("Collecting data")).toBeTruthy();
+    expect(
+      screen.getByText(/Per-letter accuracy, latency/),
+    ).toBeTruthy();
+  });
+
   it("switches memo analytics between training directions and keeps the overview combined", async () => {
     const user = userEvent.setup();
-    render(<StatsPage />);
+    renderStatsPage();
 
     await user.click(screen.getByRole("tab", { name: "Memo" }));
     expect(await screen.findByText("Pair performance")).toBeTruthy();
@@ -248,7 +330,7 @@ describe("StatsPage", () => {
 
   it("filters algorithm tables with the filter builder and omits the method mix panel", async () => {
     const user = userEvent.setup();
-    render(<StatsPage />);
+    renderStatsPage();
 
     await user.click(screen.getByRole("tab", { name: "Algorithms" }));
     expect(await screen.findByText("Algorithm performance")).toBeTruthy();
@@ -268,7 +350,7 @@ describe("StatsPage", () => {
 
   it("matches any comma-separated stats target filter", async () => {
     const user = userEvent.setup();
-    render(<StatsPage />);
+    renderStatsPage();
 
     await user.click(screen.getByRole("tab", { name: "Algorithms" }));
     expect(await screen.findByText("Algorithm performance")).toBeTruthy();
@@ -288,18 +370,22 @@ describe("StatsPage", () => {
 
   it("shows empty training states across sections", async () => {
     const user = userEvent.setup();
-    liveQueryMock.mockReturnValue({
+    useStatsDataMock.mockReturnValue({
       timerSolves: [],
       algorithmAttempts: [],
       sessions: [],
       memoPairs: [memoPairs[1]],
       algorithms: [],
       memoReviews: [],
-    } satisfies StatsData);
+      scrambleAttempts: [],
+      cubieAttempts: [],
+      subsets: [],
+      goals: [],
+    } satisfies StatsQueryData);
 
-    render(<StatsPage />);
+    renderStatsPage();
 
-    await user.click(screen.getByRole("tab", { name: "Timer" }));
+    await user.click(screen.getByRole("tab", { name: "Solves" }));
     expect(await screen.findByText("No timer solves yet")).toBeTruthy();
 
     await user.click(screen.getByRole("tab", { name: "Memo" }));
@@ -317,10 +403,10 @@ describe("StatsPage", () => {
     document.body.appendChild(mainEl);
 
     try {
-      render(<StatsPage />, { container: mainEl });
+      renderStatsPage("/stats", { container: mainEl });
 
-      // Go to Timer tab
-      await user.click(screen.getByRole("tab", { name: "Timer" }));
+      // Go to Solves tab
+      await user.click(screen.getByRole("tab", { name: "Solves" }));
       expect(scrollToMock).toHaveBeenCalledWith({ top: 0, behavior: "instant" });
 
       // Check that tables do not have pagination buttons
@@ -338,5 +424,274 @@ describe("StatsPage", () => {
     } finally {
       document.body.removeChild(mainEl);
     }
+  });
+
+  it("syncs filter changes to the URL and restores state on back and forward", async () => {
+    const user = userEvent.setup();
+    renderStatsPage("/stats", { withHistory: true });
+
+    expect(screen.getByTestId("location-search").textContent).toBe("");
+
+    await user.click(screen.getByRole("combobox", { name: "Range" }));
+    await user.click(screen.getByRole("option", { name: "Last 30 days" }));
+
+    expect(searchParam("range")).toBe("30d");
+    expect(
+      screen.getByRole("button", { name: /Range:.*Last 30 days/ }),
+    ).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("location-search").textContent).toBe("");
+    });
+    expect(screen.queryByRole("button", { name: /Range:/ })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Forward" }));
+    await waitFor(() => {
+      expect(searchParam("range")).toBe("30d");
+    });
+    expect(
+      screen.getByRole("button", { name: /Range:.*Last 30 days/ }),
+    ).toBeTruthy();
+  });
+
+  it("changes and removes active filter chips and clears all filters", async () => {
+    const user = userEvent.setup();
+    renderStatsPage(
+      "/stats?tab=memo&range=30d&method=3style&verifiedOnly=1",
+    );
+
+    await user.click(screen.getByRole("button", { name: /Method: 3-Style/ }));
+    const methodMenu = screen.getByRole("menu", { name: "Method options" });
+    await user.click(within(methodMenu).getByRole("menuitem", { name: "M2" }));
+
+    expect(searchParam("method")).toBe("m2");
+    expect(searchParam("range")).toBe("30d");
+    expect(
+      screen.getByRole("button", { name: /Method: M2/ }),
+    ).toBeTruthy();
+
+    await user.click(
+      screen.getByRole("button", { name: "Remove Range filter" }),
+    );
+    expect(searchParam("range")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Clear all" }));
+    expect(screen.getByTestId("location-search").textContent).toBe("?tab=memo");
+    expect(screen.queryByRole("button", { name: /Method:/ })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /Verified only:/ }),
+    ).toBeNull();
+  });
+
+  it("opens the filter panel and captures a custom date range", async () => {
+    const user = userEvent.setup();
+    renderStatsPage();
+
+    await user.click(screen.getByRole("button", { name: "Filters" }));
+    expect(screen.getByRole("combobox", { name: "Method" })).toBeTruthy();
+
+    await user.click(screen.getByRole("combobox", { name: "Range" }));
+    await user.click(screen.getByRole("option", { name: "Custom range" }));
+
+    const startInput = screen.getByLabelText("Custom range start");
+    const endInput = screen.getByLabelText("Custom range end");
+    fireEvent.change(startInput, { target: { value: "2026-12-01" } });
+    fireEvent.change(endInput, { target: { value: "2026-12-15" } });
+
+    expect(searchParam("range")).toBe("custom");
+    expect(searchParam("customStart")).toBe(
+      String(new Date(2026, 11, 1).getTime()),
+    );
+    expect(searchParam("customEnd")).toBe(
+      String(new Date(2026, 11, 15).getTime()),
+    );
+    expect(
+      screen.getByRole("button", { name: /Range: 2026-12-01 – 2026-12-15/ }),
+    ).toBeTruthy();
+
+    await user.click(screen.getByRole("combobox", { name: "Method" }));
+    await user.click(screen.getByRole("option", { name: "3-Style" }));
+    expect(searchParam("method")).toBe("3style");
+  });
+
+  it("saves, renames, deletes, and applies saved views including the compare window", async () => {
+    const user = userEvent.setup();
+    renderStatsPage(
+      "/stats?tab=memo&range=30d&compareEnabled=1&compareMode=custom&compareStart=1767225600000&compareEnd=1767312000000&method=3style",
+    );
+
+    await user.click(screen.getByRole("button", { name: /Saved views/ }));
+    await user.click(
+      screen.getByRole("menuitem", { name: /Save current view/ }),
+    );
+    const saveDialog = await screen.findByRole("dialog", {
+      name: "Save current view",
+    });
+    await user.type(
+      within(saveDialog).getByLabelText("View name"),
+      "Weekly focus",
+    );
+    await user.click(within(saveDialog).getByRole("button", { name: "Save view" }));
+
+    expect(
+      screen.queryByRole("dialog", { name: "Save current view" }),
+    ).toBeNull();
+    const stored = JSON.parse(
+      localStorage.getItem("blind-cubing-stats-views") ?? "[]",
+    ) as Array<{ name: string; state: Record<string, unknown> }>;
+    const savedView = stored.find((view) => view.name === "Weekly focus");
+    expect(savedView?.state).toMatchObject({
+      tab: "memo",
+      range: "30d",
+      compareEnabled: true,
+      compareMode: "custom",
+      compareStart: 1767225600000,
+      compareEnd: 1767312000000,
+      method: "3style",
+    });
+
+    await user.click(
+      screen.getByRole("button", { name: "Remove Method filter" }),
+    );
+    expect(searchParam("method")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: /Saved views/ }));
+    await user.click(screen.getByRole("menuitem", { name: "Weekly focus" }));
+    await waitFor(() => {
+      expect(searchParam("method")).toBe("3style");
+    });
+    expect(searchParam("tab")).toBe("memo");
+    expect(searchParam("range")).toBe("30d");
+    expect(searchParam("compareEnabled")).toBe("1");
+    expect(searchParam("compareMode")).toBe("custom");
+    expect(searchParam("compareStart")).toBe("1767225600000");
+    expect(searchParam("compareEnd")).toBe("1767312000000");
+
+    await user.click(screen.getByRole("button", { name: /Saved views/ }));
+    await user.click(screen.getByRole("menuitem", { name: /Manage views/ }));
+    const manageDialog = await screen.findByRole("dialog", {
+      name: "Manage saved views",
+    });
+    const renameInput = within(manageDialog).getByLabelText(
+      "Rename Weekly focus",
+    );
+    await user.clear(renameInput);
+    await user.type(renameInput, "Daily focus");
+    await user.click(within(manageDialog).getByRole("button", { name: "Rename" }));
+    await user.click(
+      within(manageDialog).getByRole("button", { name: "Delete Daily focus" }),
+    );
+    expect(
+      within(manageDialog).getByText("No custom saved views yet."),
+    ).toBeTruthy();
+    await user.click(within(manageDialog).getByRole("button", { name: "Done" }));
+  });
+
+  it("renders overview hero metrics, heatmap, insights, focus-next, due readiness, and milestones", async () => {
+    const user = userEvent.setup();
+    const dayMs = 24 * 60 * 60 * 1000;
+    const currentSolves: Solve[] = [
+      {
+        id: 10,
+        sessionId: session.id,
+        trainerType: "timer",
+        timestamp: now - 5 * dayMs,
+        totalTimeMs: 18_000,
+        penalty: "none",
+        timerMode: "single",
+      },
+      {
+        id: 11,
+        sessionId: session.id,
+        trainerType: "timer",
+        timestamp: now - 6 * dayMs,
+        totalTimeMs: 20_000,
+        penalty: "none",
+        timerMode: "single",
+      },
+      {
+        id: 12,
+        sessionId: session.id,
+        trainerType: "timer",
+        timestamp: now - 7 * dayMs,
+        totalTimeMs: 22_000,
+        penalty: "none",
+        timerMode: "single",
+      },
+    ];
+    const previousSolves: Solve[] = [
+      {
+        id: 20,
+        sessionId: session.id,
+        trainerType: "timer",
+        timestamp: now - 45 * dayMs,
+        totalTimeMs: 25_000,
+        penalty: "none",
+        timerMode: "single",
+      },
+      {
+        id: 21,
+        sessionId: session.id,
+        trainerType: "timer",
+        timestamp: now - 46 * dayMs,
+        totalTimeMs: 27_000,
+        penalty: "none",
+        timerMode: "single",
+      },
+      {
+        id: 22,
+        sessionId: session.id,
+        trainerType: "timer",
+        timestamp: now - 47 * dayMs,
+        totalTimeMs: 29_000,
+        penalty: "none",
+        timerMode: "single",
+      },
+    ];
+    useStatsDataMock.mockReturnValue({
+      ...populatedQueryData,
+      timerSolves: [...currentSolves, ...previousSolves],
+    } satisfies StatsQueryData);
+
+    renderStatsPage("/stats?range=30d&compareEnabled=1");
+
+    expect(await screen.findByText("Training calendar")).toBeTruthy();
+    expect(screen.getByTestId("calendar-heatmap")).toBeTruthy();
+    expect(screen.getAllByTestId("heatmap-day").length).toBeGreaterThanOrEqual(
+      150,
+    );
+    expect(screen.getAllByText("Valid solves").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Median time").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("DNF rate").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Memo share").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Due reviews").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Practice minutes").length).toBeGreaterThan(0);
+    expect(screen.getByText("What changed")).toBeTruthy();
+    expect(screen.getByText("Median solve time improved")).toBeTruthy();
+    expect(screen.getByText("DNF rate is unchanged")).toBeTruthy();
+    expect(screen.getByText("Focus next")).toBeTruthy();
+    expect(screen.getByText("Due readiness")).toBeTruthy();
+    expect(screen.getByText("Milestones and streaks")).toBeTruthy();
+    expect(screen.getAllByText("Active days").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Single PB").length).toBeGreaterThan(0);
+
+    const activeDay = screen
+      .getAllByTestId("heatmap-day")
+      .find((element) => element.getAttribute("data-level") !== "0");
+    expect(activeDay).toBeTruthy();
+    const dayKey = activeDay?.getAttribute("data-day-key");
+    await user.click(activeDay as HTMLButtonElement);
+    expect(searchParam("dayKey")).toBe(dayKey);
+    expect(screen.getByText("Day:")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Remove Day filter" }),
+    ).toBeTruthy();
+  });
+
+  it("does not render overview content while data is loading", () => {
+    useStatsDataMock.mockReturnValue(undefined);
+    renderStatsPage();
+    expect(screen.getByText("Loading statistics...")).toBeTruthy();
   });
 });
