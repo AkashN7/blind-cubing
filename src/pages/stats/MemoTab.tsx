@@ -36,13 +36,14 @@ import {
   formatPercent,
 } from "@/lib/stats/format";
 import { filterMemoPairRows } from "@/lib/stats/stats-filters";
+import type { CsvColumn } from "@/lib/stats/csv-export";
 import type { StatsRange } from "@/lib/stats/time-range";
 import { useSettingsStore } from "@/stores/settings-store";
 import type { StatsData } from "./stats-data";
 import {
   Badge,
   ChartCard,
-  EmptyChart,
+  EmptyStateWithTrainerLink,
   MetricCard,
   ProgressBar,
   SectionHeading,
@@ -205,6 +206,49 @@ export function MemoTab({
     [],
   );
 
+  const pairExportColumns = useMemo<CsvColumn<MemoPairRow>[]>(
+    () => [
+      { header: "Pair", accessor: (row) => row.pair.id },
+      { header: "Word", accessor: (row) => row.pair.word },
+      { header: "Type", accessor: (row) => KIND_LABELS[row.kind] },
+      { header: "Status", accessor: (row) => row.status },
+      { header: "Reviews", accessor: (row) => row.attempts },
+      { header: "Correct", accessor: (row) => row.correct },
+      { header: "Incorrect", accessor: (row) => row.incorrect },
+      {
+        header: "Accuracy",
+        accessor: (row) =>
+          row.accuracy === null ? "" : formatPercent(row.accuracy, 1),
+      },
+      {
+        header: "Lifetime accuracy",
+        accessor: (row) =>
+          row.lifetimeAccuracy === null
+            ? ""
+            : formatPercent(row.lifetimeAccuracy, 1),
+      },
+      { header: "Lifetime correct", accessor: (row) => row.correctCount },
+      { header: "Lifetime missed", accessor: (row) => row.incorrectCount },
+      {
+        header: "Due",
+        accessor: (row) =>
+          row.due
+            ? "Due"
+            : row.nextReviewAt
+              ? new Date(row.nextReviewAt).toISOString()
+              : "",
+      },
+      {
+        header: "Last reviewed",
+        accessor: (row) =>
+          row.lastReviewed
+            ? new Date(row.lastReviewed).toISOString()
+            : "",
+      },
+    ],
+    [],
+  );
+
   const directionTabs = (
     <Tabs
       value={mode}
@@ -236,13 +280,15 @@ export function MemoTab({
               : "Create memo pairs before collecting review analytics."
           }
         >
-          <EmptyChart
+          <EmptyStateWithTrainerLink
             message={
               hasPairs
                 ? "This direction has no pairs with memo words yet."
                 : "Memo pair statistics will appear here."
             }
             icon={Brain}
+            to="/memo/train"
+            actionLabel="Open memo trainer"
           />
         </ChartCard>
       </div>
@@ -257,18 +303,23 @@ export function MemoTab({
           label="Due now"
           value={String(snapshot.dueNow)}
           icon={CalendarClock}
+          sampleCount={snapshot.total}
+          tooltip="Memo pairs whose next review is due at or before now in this direction."
           hint={`${snapshot.dueSoon} due within 7 days`}
         />
         <MetricCard
           label="Reviews in range"
           value={String(reviewSummary.current.total)}
           icon={Brain}
+          sampleCount={reviewSummary.current.total}
           hint={`${reviewSummary.current.uniquePairs} unique pairs · ${reviewSummary.current.reveals} reveals`}
         />
         <MetricCard
           label="Range accuracy"
           value={formatPercent(reviewSummary.current.accuracy)}
           icon={Target}
+          sampleCount={reviewSummary.current.total}
+          tooltip="Share of recorded memo reviews in this range answered correctly."
           hint={
             reviewSummary.previous
               ? `Previous period ${formatPercent(reviewSummary.previous.accuracy)}`
@@ -279,26 +330,33 @@ export function MemoTab({
           label="Lifetime accuracy"
           value={formatPercent(snapshot.lifetimeAccuracy)}
           icon={CircleCheck}
+          sampleCount={snapshot.lifetimeCorrect + snapshot.lifetimeIncorrect}
+          tooltip="Share of all recorded lifetime memo reviews answered correctly."
           hint={`${snapshot.lifetimeCorrect} correct · ${snapshot.lifetimeIncorrect} missed`}
         />
         <MetricCard
           label="Mastered"
           value={formatPercent(snapshot.masteredRate)}
+          sampleCount={snapshot.total}
+          tooltip="Share of pairs in this direction that reached a mastered review interval."
           hint={`${snapshot.newCount} new pairs`}
         />
         <MetricCard
           label="Practiced pairs"
           value={`${snapshot.reviewed} / ${snapshot.total}`}
+          sampleCount={snapshot.total}
           hint="At least one lifetime review"
         />
         <MetricCard
           label="Edge coverage"
           value={formatPercent(coverage.edge.rate, 1)}
+          tooltip="Share of possible edge pairs with at least one lifetime review."
           hint={`${coverage.edge.trained} of ${coverage.edge.total} possible`}
         />
         <MetricCard
           label="Corner coverage"
           value={formatPercent(coverage.corner.rate, 1)}
+          tooltip="Share of possible corner pairs with at least one lifetime review."
           hint={`${coverage.corner.trained} of ${coverage.corner.total} possible`}
         />
       </div>
@@ -312,9 +370,11 @@ export function MemoTab({
           {activity.points.some((point) => point.total > 0) ? (
             <MemoActivityChart points={activity.points} />
           ) : (
-            <EmptyChart
+            <EmptyStateWithTrainerLink
               message="No memo reviews recorded in this range."
               icon={Brain}
+              to="/memo/train"
+              actionLabel="Open memo trainer"
             />
           )}
         </ChartCard>
@@ -416,6 +476,10 @@ export function MemoTab({
           emptyMessage="No pairs match these filters."
           tableHeight="h-[400px]"
           totalCount={pairRows.length}
+          exportConfig={{
+            filename: `memo-pair-performance-${mode}`,
+            columns: pairExportColumns,
+          }}
           toolbar={
             <FilterBuilder
               availableFilters={STATS_MEMO_FILTERS}

@@ -18,6 +18,7 @@ import { AlgorithmsTab } from "./AlgorithmsTab";
 import { MemoTab } from "./MemoTab";
 import { OverviewTab } from "./OverviewTab";
 import { StatsHeader } from "./StatsHeader";
+import { DataHealthBanner } from "./StatsUi";
 import { TimerTab } from "./TimerTab";
 import type { StatsData } from "./stats-data";
 
@@ -108,6 +109,8 @@ export function StatsPage() {
           sessions={data?.sessions}
           subsets={data?.subsets}
         />
+
+        {data !== undefined && <DataHealthBanner issues={data.dataHealth} />}
 
         {data === undefined ? (
           <Card>

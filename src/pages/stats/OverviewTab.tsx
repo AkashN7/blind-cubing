@@ -9,10 +9,7 @@ import {
 import { Link } from "react-router";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { summarizeAlgorithms } from "@/lib/stats/algorithm-analytics";
-import {
-  formatPercent,
-  formatPercentagePointDelta,
-} from "@/lib/stats/format";
+import { formatPercent } from "@/lib/stats/format";
 import type { StatsFilterState } from "@/lib/stats/global-filters";
 import {
   buildMemoMostMissed,
@@ -27,6 +24,7 @@ import {
   buildTrainingActivity,
   buildWhatChangedInsights,
   type PbKind,
+  type TrainingActivityPoint,
 } from "@/lib/stats/overview";
 import { filterByRange, type StatsRange } from "@/lib/stats/time-range";
 import {
@@ -40,6 +38,7 @@ import {
   Badge,
   ChartCard,
   EmptyChart,
+  InsightCard,
   MetricCard,
   SectionHeading,
 } from "./StatsUi";
@@ -176,41 +175,46 @@ export function OverviewTab({
           label="Valid solves"
           value={hero.validSolves.value === null ? "--" : String(hero.validSolves.value)}
           delta={hero.validSolves.deltaPercent}
-          deltaLabel={`n=${hero.validSolves.n} solves`}
+          deltaLabel="vs previous period"
+          sampleCount={hero.validSolves.n}
+          tooltip="Timer solves completed without a DNF in this range."
           icon={Timer}
         />
         <MetricCard
           label="Median time"
           value={formatMs(hero.medianTimeMs.value)}
           delta={hero.medianTimeMs.deltaPercent}
-          deltaLabel={`n=${hero.medianTimeMs.n} valid`}
+          deltaLabel="vs previous period"
           lowerIsBetter
+          sampleCount={hero.medianTimeMs.n}
+          tooltip="Middle valid solve time: half of valid solves are faster and half are slower."
           icon={TrendingUp}
         />
         <MetricCard
           label="DNF rate"
           value={formatPercent(hero.dnfRate.value, 1)}
-          deltaLabel={
-            hero.dnfRate.deltaPoints === null
-              ? `n=${hero.dnfRate.n} solves`
-              : `n=${hero.dnfRate.n} · ${formatPercentagePointDelta(hero.dnfRate.deltaPoints)} vs previous`
-          }
+          delta={hero.dnfRate.deltaPoints}
+          deltaFormat="pp"
+          deltaLabel="vs previous period"
+          sampleCount={hero.dnfRate.n}
+          tooltip="Share of timer solves marked DNF in this range."
           icon={Brain}
         />
         <MetricCard
           label="Memo share"
           value={formatPercent(hero.memoShare.value, 1)}
-          deltaLabel={
-            hero.memoShare.deltaPoints === null
-              ? `n=${hero.memoShare.n} multi-phase`
-              : `n=${hero.memoShare.n} · ${formatPercentagePointDelta(hero.memoShare.deltaPoints)}`
-          }
+          delta={hero.memoShare.deltaPoints}
+          deltaFormat="pp"
+          deltaLabel="vs previous period"
+          sampleCount={hero.memoShare.n}
+          tooltip="Share of total solve time spent memorizing on multi-phase solves."
           icon={Layers3}
         />
         <MetricCard
           label="Due reviews"
           value={String(hero.dueReviews.total)}
           deltaLabel={`${hero.dueReviews.memo} memo · ${hero.dueReviews.algorithms} algorithms`}
+          tooltip="Memo pairs and algorithms scheduled to be reviewed now or overdue."
           icon={CalendarClock}
         />
         <MetricCard
@@ -221,7 +225,9 @@ export function OverviewTab({
               : `${hero.practiceMinutes.value.toFixed(1)} min`
           }
           delta={hero.practiceMinutes.deltaPercent}
-          deltaLabel={`n=${hero.practiceMinutes.n} activities`}
+          deltaLabel="vs previous period"
+          sampleCount={hero.practiceMinutes.n}
+          tooltip="Estimated minutes of recorded timer, memo, and algorithm practice."
           icon={BookOpenCheck}
         />
       </div>
@@ -245,28 +251,17 @@ export function OverviewTab({
         {whatChanged.length > 0 ? (
           <div className="grid gap-3 md:grid-cols-3">
             {whatChanged.map((insight) => (
-              <Card key={insight.id}>
-                <CardContent className="space-y-1.5 p-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                      {insight.metric}
-                    </span>
-                    <Badge tone={insight.lowN ? "warning" : "info"}>
-                      {insight.deltaLabel}
-                    </Badge>
-                  </div>
-                  <p className="text-sm font-medium">{insight.headline}</p>
-                  <p className="text-xs text-muted-foreground">{insight.detail}</p>
-                  <p className="text-[11px] text-muted-foreground">
-                    n={insight.currentN} vs {insight.previousN}
-                  </p>
-                  {insight.caveat && (
-                    <p className="text-[11px] text-amber-700 dark:text-amber-300">
-                      {insight.caveat}
-                    </p>
-                  )}
-                </CardContent>
-              </Card>
+              <InsightCard
+                key={insight.id}
+                metric={insight.metric}
+                headline={insight.headline}
+                detail={insight.detail}
+                deltaLabel={insight.deltaLabel}
+                currentN={insight.currentN}
+                previousN={insight.previousN}
+                caveat={insight.caveat}
+                tone={insight.lowN ? "warning" : "info"}
+              />
             ))}
           </div>
         ) : (
@@ -431,6 +426,7 @@ export function OverviewTab({
                 label={PB_LABELS[kind]}
                 value={pb.valueMs === null ? "--" : formatMs(pb.valueMs)}
                 deltaLabel={pb.dayKey === null ? "No PB yet" : `Set ${pb.dayKey}`}
+                metricKey={kind === "single" ? undefined : kind}
                 icon={Timer}
               />
             );
@@ -441,6 +437,33 @@ export function OverviewTab({
       <ChartCard
         title="Training activity"
         description="Completed timer solves, algorithm attempts, and memo reviews by period."
+        sampleCount={activity.points.reduce((sum, point) => sum + point.total, 0)}
+        tableData={{
+          columns: [
+            {
+              header: "Period",
+              accessor: (point: TrainingActivityPoint) => point.label,
+            },
+            {
+              header: "Timer",
+              accessor: (point: TrainingActivityPoint) => String(point.timer),
+            },
+            {
+              header: "Algorithms",
+              accessor: (point: TrainingActivityPoint) =>
+                String(point.algorithm),
+            },
+            {
+              header: "Memo",
+              accessor: (point: TrainingActivityPoint) => String(point.memo),
+            },
+            {
+              header: "Total",
+              accessor: (point: TrainingActivityPoint) => String(point.total),
+            },
+          ],
+          rows: activity.points,
+        }}
       >
         {activity.points.some((point) => point.total > 0) ? (
           <TrainingActivityChart points={activity.points} />

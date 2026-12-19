@@ -47,11 +47,19 @@ import {
   filterTimerSessionRows,
   filterTimerSolveRows,
 } from "@/lib/stats/stats-filters";
+import type { CsvColumn } from "@/lib/stats/csv-export";
 import { formatDuration } from "@/lib/timer/solve-stats";
 import { cn } from "@/lib/utils";
 import { TimerSolveDetailsDialog } from "@/pages/timer/TimerSolveDetailsDialog";
 import type { StatsData } from "./stats-data";
-import { ChartCard, EmptyChart, MetricCard, SectionHeading } from "./StatsUi";
+import {
+  ChartCard,
+  EmptyChart,
+  EmptyStateWithTrainerLink,
+  METRIC_TOOLTIPS,
+  MetricCard,
+  SectionHeading,
+} from "./StatsUi";
 import { StatsDataTable } from "./StatsDataTable";
 import {
   TimerActivityChart,
@@ -294,15 +302,68 @@ export function TimerTab({
     return cols;
   }, [mode]);
 
+  const solveExportColumns = useMemo<CsvColumn<TimerSolveRow>[]>(() => {
+    const cols: CsvColumn<TimerSolveRow>[] = [
+      {
+        header: "Date",
+        accessor: (row) => new Date(row.timestamp).toISOString(),
+      },
+      {
+        header: "Time (ms)",
+        accessor: (row) => (row.dnf ? "DNF" : row.effectiveMs),
+      },
+      { header: "Penalty", accessor: (row) => row.solve.penalty },
+    ];
+
+    if (mode === "multi") {
+      cols.push(
+        { header: "Memo (ms)", accessor: (row) => row.memoTimeMs ?? "" },
+        {
+          header: "Execution (ms)",
+          accessor: (row) => row.execTimeMs ?? "",
+        },
+      );
+    }
+
+    cols.push(
+      { header: "Session", accessor: (row) => row.sessionName },
+      { header: "Mode", accessor: (row) => row.mode },
+    );
+    return cols;
+  }, [mode]);
+
+  const sessionExportColumns = useMemo<
+    CsvColumn<TimerSessionSummary>[]
+  >(
+    () => [
+      { header: "Session", accessor: (row) => row.name },
+      { header: "Solves", accessor: (row) => row.count },
+      { header: "Best (ms)", accessor: (row) => row.bestMs ?? "" },
+      { header: "Mean (ms)", accessor: (row) => row.averageMs ?? "" },
+      { header: "Ao12 (ms)", accessor: (row) => row.ao12Ms ?? "" },
+      {
+        header: "DNF rate",
+        accessor: (row) => formatPercent(row.dnfRate, 1),
+      },
+      {
+        header: "Last solve",
+        accessor: (row) => new Date(row.lastAt).toISOString(),
+      },
+    ],
+    [],
+  );
+
   if (data.timerSolves.length === 0) {
     return (
       <ChartCard
         title="No timer solves yet"
         description="Record a timed solve to unlock timer analytics."
       >
-        <EmptyChart
+        <EmptyStateWithTrainerLink
           message="Timer statistics will appear after your first solve."
           icon={Timer}
+          to="/timer"
+          actionLabel="Open timer"
         />
       </ChartCard>
     );
@@ -363,9 +424,11 @@ export function TimerTab({
           }
           description="Choose another time range or record a solve in this mode."
         >
-          <EmptyChart
+          <EmptyStateWithTrainerLink
             message="This mode has no attempts in the selected range."
             icon={Timer}
+            to="/timer"
+            actionLabel="Open timer"
           />
         </ChartCard>
       ) : (
@@ -376,6 +439,7 @@ export function TimerTab({
               value={String(summary.totalCount)}
               delta={percentChange(summary.totalCount, previous.totalCount)}
               deltaLabel="vs previous period"
+              sampleCount={summary.totalCount}
               icon={Activity}
               hint={`${summary.count} valid · ${summary.dnfCount} DNF`}
             />
@@ -412,6 +476,8 @@ export function TimerTab({
               delta={percentChange(summary.ao5Ms, previous.ao5Ms)}
               deltaLabel="vs previous period"
               lowerIsBetter
+              sampleCount={summary.count}
+              metricKey="ao5"
             />
             <MetricCard
               label="Ao12"
@@ -419,6 +485,8 @@ export function TimerTab({
               delta={percentChange(summary.ao12Ms, previous.ao12Ms)}
               deltaLabel="vs previous period"
               lowerIsBetter
+              sampleCount={summary.count}
+              metricKey="ao12"
             />
             <MetricCard
               label="Ao100"
@@ -426,10 +494,14 @@ export function TimerTab({
               delta={percentChange(summary.ao100Ms, previous.ao100Ms)}
               deltaLabel="vs previous period"
               lowerIsBetter
+              sampleCount={summary.count}
+              metricKey="ao100"
             />
             <MetricCard
               label="Consistency"
               value={formatPercent(consistency)}
+              tooltip={METRIC_TOOLTIPS.cv}
+              sampleCount={summary.count}
               hint={`DNF rate ${formatPercent(summary.dnfRate)}`}
             />
           </div>
@@ -466,11 +538,14 @@ export function TimerTab({
                 <MetricCard
                   label="Memo share"
                   value={formatPercent(summary.memoShare)}
+                  tooltip="Share of total split time spent memorizing on multi-phase solves."
                   hint="Of total split time"
                 />
                 <MetricCard
                   label="Split consistency"
                   value={formatPercent(consistency)}
+                  tooltip={METRIC_TOOLTIPS.cv}
+                  sampleCount={summary.splitCount}
                   hint={`DNF rate ${formatPercent(summary.dnfRate)}`}
                 />
               </div>
@@ -544,6 +619,10 @@ export function TimerTab({
               emptyMessage="No sessions in this range."
               tableHeight="h-[400px]"
               totalCount={sessions.length}
+              exportConfig={{
+                filename: `timer-sessions-${mode}`,
+                columns: sessionExportColumns,
+              }}
               toolbar={
                 <FilterBuilder
                   availableFilters={STATS_TIMER_SESSION_FILTERS}
@@ -570,6 +649,11 @@ export function TimerTab({
               emptyMessage="No solves in this range."
               tableHeight="h-[400px]"
               totalCount={rows.length}
+              exportConfig={{
+                filename: `timer-solve-history-${mode}`,
+                columns: solveExportColumns,
+              }}
+              onRowClick={(row) => setSelectedSolve(row.solve)}
               toolbar={
                 <FilterBuilder
                   availableFilters={STATS_TIMER_SOLVE_FILTERS}

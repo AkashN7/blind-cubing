@@ -46,13 +46,14 @@ import {
   previousTimeWindow,
   type StatsRange,
 } from "@/lib/stats/time-range";
+import type { CsvColumn } from "@/lib/stats/csv-export";
 import { formatDuration } from "@/lib/timer/solve-stats";
 import { cn } from "@/lib/utils";
 import type { StatsData } from "./stats-data";
 import {
   Badge,
   ChartCard,
-  EmptyChart,
+  EmptyStateWithTrainerLink,
   MetricCard,
   ProgressBar,
   SectionHeading,
@@ -287,15 +288,83 @@ export function AlgorithmsTab({
     [],
   );
 
+  const performanceExportColumns = useMemo<
+    CsvColumn<AlgorithmPerformanceRow>[]
+  >(
+    () => [
+      { header: "Target", accessor: (row) => row.algorithm.target },
+      { header: "Algorithm", accessor: (row) => row.algorithm.algorithm },
+      {
+        header: "Method",
+        accessor: (row) => METHOD_LABELS[row.algorithm.method],
+      },
+      {
+        header: "Piece",
+        accessor: (row) => pieceLabel(row.algorithm.pieceType),
+      },
+      { header: "Buffer", accessor: (row) => row.algorithm.buffer },
+      { header: "Attempts", accessor: (row) => row.attempts },
+      { header: "Clean attempts", accessor: (row) => row.cleanAttempts },
+      { header: "Hinted attempts", accessor: (row) => row.hintedAttempts },
+      { header: "Clean average (ms)", accessor: (row) => row.cleanAverageMs ?? "" },
+      { header: "Best (ms)", accessor: (row) => row.bestMs ?? "" },
+      {
+        header: "Hint rate",
+        accessor: (row) =>
+          row.hintRate === null ? "" : formatPercent(row.hintRate, 1),
+      },
+      { header: "Verification", accessor: (row) => row.verification },
+    ],
+    [],
+  );
+
+  const attemptExportColumns = useMemo<CsvColumn<AlgorithmAttemptRow>[]>(
+    () => [
+      {
+        header: "Date",
+        accessor: (row) => new Date(row.timestamp).toISOString(),
+      },
+      { header: "Target", accessor: (row) => row.algorithmTarget },
+      {
+        header: "Algorithm",
+        accessor: (row) => row.algorithm?.algorithm ?? "",
+      },
+      {
+        header: "Method",
+        accessor: (row) => (row.method ? METHOD_LABELS[row.method] : ""),
+      },
+      {
+        header: "Piece",
+        accessor: (row) => (row.pieceType ? pieceLabel(row.pieceType) : ""),
+      },
+      {
+        header: "Time (ms)",
+        accessor: (row) => (row.dnf ? "DNF" : row.effectiveMs),
+      },
+      {
+        header: "Outcome",
+        accessor: (row) =>
+          row.dnf ? "DNF" : row.hintUsed ? "Hinted" : "Clean",
+      },
+      {
+        header: "Hint used",
+        accessor: (row) => (row.hintUsed ? "yes" : "no"),
+      },
+    ],
+    [],
+  );
+
   if (data.algorithms.length === 0 && data.algorithmAttempts.length === 0) {
     return (
       <ChartCard
         title="No algorithm data yet"
         description="Create algorithms and train them to unlock analytics."
       >
-        <EmptyChart
+        <EmptyStateWithTrainerLink
           message="Algorithm statistics will appear after your first attempt."
           icon={BookOpenCheck}
+          to="/algorithms/train"
+          actionLabel="Open algorithm trainer"
         />
       </ChartCard>
     );
@@ -310,6 +379,7 @@ export function AlgorithmsTab({
           delta={percentChange(summary.total, previousSummary.total)}
           deltaLabel="vs previous period"
           icon={Timer}
+          sampleCount={summary.total}
           hint={`${summary.clean} clean · ${summary.hinted} hinted`}
         />
         <MetricCard
@@ -322,6 +392,8 @@ export function AlgorithmsTab({
           deltaLabel="vs previous period"
           lowerIsBetter
           icon={Gauge}
+          sampleCount={summary.clean}
+          tooltip="Mean completion time across clean attempts in this range; hinted attempts are excluded."
           hint={`Median ${formatMs(summary.medianMs)}`}
         />
         <MetricCard
@@ -331,12 +403,16 @@ export function AlgorithmsTab({
           deltaLabel="vs previous period"
           lowerIsBetter
           icon={CircleCheck}
+          sampleCount={summary.clean}
+          tooltip="Fastest clean attempt in this range; hinted attempts are excluded."
           hint={`${summary.uniqueAlgorithms} algorithms attempted`}
         />
         <MetricCard
           label="Hint rate"
           value={formatPercent(summary.hintRate)}
           icon={CircleHelp}
+          sampleCount={summary.total}
+          metricKey="hintRate"
           hint={`${summary.hinted} of ${summary.total} attempts`}
         />
         <MetricCard
@@ -358,6 +434,8 @@ export function AlgorithmsTab({
         <MetricCard
           label="DNF attempts"
           value={String(summary.dnfCount)}
+          sampleCount={summary.total}
+          tooltip="Algorithm attempts marked DNF in this range."
           hint={`${formatPercent(summary.dnfCount / Math.max(1, summary.total))} of attempts`}
         />
       </div>
@@ -369,9 +447,11 @@ export function AlgorithmsTab({
         {activity.points.some((point) => point.attempts > 0) ? (
           <AlgorithmActivityChart points={activity.points} />
         ) : (
-          <EmptyChart
+          <EmptyStateWithTrainerLink
             message="No algorithm attempts in this range."
             icon={BookOpenCheck}
+            to="/algorithms/train"
+            actionLabel="Open algorithm trainer"
           />
         )}
       </ChartCard>
@@ -440,6 +520,10 @@ export function AlgorithmsTab({
           emptyMessage="No algorithms match these filters."
           tableHeight="h-[400px]"
           totalCount={performanceRows.length}
+          exportConfig={{
+            filename: "algorithm-performance",
+            columns: performanceExportColumns,
+          }}
           toolbar={
             <FilterBuilder
               availableFilters={STATS_ALGORITHM_PERFORMANCE_FILTERS}
@@ -463,6 +547,11 @@ export function AlgorithmsTab({
           emptyMessage="No attempts match these filters."
           tableHeight="h-[400px]"
           totalCount={attemptRows.length}
+          exportConfig={{
+            filename: "algorithm-attempts",
+            columns: attemptExportColumns,
+          }}
+          onRowClick={(row) => setSelectedAttempt(row)}
           toolbar={
             <FilterBuilder
               availableFilters={STATS_ALGORITHM_ATTEMPT_FILTERS}
