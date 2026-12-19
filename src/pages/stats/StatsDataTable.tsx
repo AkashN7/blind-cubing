@@ -4,11 +4,28 @@ import {
   getSortedRowModel,
   useReactTable,
   type ColumnDef,
+  type Row,
   type SortingState,
 } from "@tanstack/react-table";
-import { ArrowUpDown } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import {
+  useVirtualizer,
+  type VirtualItem,
+} from "@tanstack/react-virtual";
+import { ArrowUpDown, Download } from "lucide-react";
+import { useRef, useState, type ReactNode } from "react";
+import { Button } from "@/components/ui/button";
+import { exportRowsToCsv, type CsvColumn } from "@/lib/stats/csv-export";
 import { cn } from "@/lib/utils";
+
+const VIRTUALIZE_THRESHOLD = 50;
+const DEFAULT_ROW_HEIGHT = 40;
+const INTERACTIVE_SELECTOR =
+  "button, a, input, select, textarea, [role='button']";
+
+export interface StatsDataTableExportConfig<TData> {
+  filename: string;
+  columns: CsvColumn<TData>[];
+}
 
 export function StatsDataTable<TData>({
   data,
@@ -19,6 +36,10 @@ export function StatsDataTable<TData>({
   minWidth = "min-w-full",
   tableHeight = "h-[400px]",
   totalCount,
+  exportConfig,
+  onRowClick,
+  rowHeight = DEFAULT_ROW_HEIGHT,
+  overscan = 10,
 }: {
   data: TData[];
   columns: ColumnDef<TData, unknown>[];
@@ -29,8 +50,17 @@ export function StatsDataTable<TData>({
   tableHeight?: string;
   /** Unfiltered total to show "X of Y" when filters are active. */
   totalCount?: number;
+  /** Adds an "Export CSV" toolbar action for the current filtered, sorted rows. */
+  exportConfig?: StatsDataTableExportConfig<TData>;
+  /** Optional row-level action for log drilldowns. */
+  onRowClick?: (row: TData) => void;
+  /** Fixed row height used for virtualization. */
+  rowHeight?: number;
+  /** Extra rows rendered above and below the viewport when virtualized. */
+  overscan?: number;
 }) {
   const [sorting, setSorting] = useState<SortingState>(initialSorting);
+  const scrollRef = useRef<HTMLDivElement>(null);
 
   const table = useReactTable({
     data,
@@ -41,16 +71,114 @@ export function StatsDataTable<TData>({
     getSortedRowModel: getSortedRowModel(),
   });
 
+  const rows = table.getRowModel().rows;
+  const shouldVirtualize = rows.length > VIRTUALIZE_THRESHOLD;
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => rowHeight,
+    overscan,
+    initialRect: { width: 800, height: 400 },
+  });
+
   const shownCount = data.length;
   const isFiltered = totalCount !== undefined && totalCount !== shownCount;
+  const visibleColumnCount =
+    table.getVisibleLeafColumns().length || columns.length;
+
+  const handleExport = () => {
+    if (!exportConfig) return;
+    exportRowsToCsv(
+      exportConfig.filename,
+      exportConfig.columns,
+      rows.map((row) => row.original),
+    );
+  };
+
+  const renderRow = (row: Row<TData>, virtualRow?: VirtualItem) => {
+    const clickable = Boolean(onRowClick);
+    return (
+      <tr
+        key={row.id}
+        data-row-index={row.index}
+        style={virtualRow ? { height: rowHeight } : undefined}
+        className={cn(
+          "transition-colors hover:bg-muted/30",
+          clickable && "cursor-pointer focus-visible:bg-muted/40 focus-visible:outline-none",
+        )}
+        tabIndex={clickable ? 0 : undefined}
+        onClick={
+          clickable
+            ? (event) => {
+                const target = event.target as HTMLElement | null;
+                if (target?.closest(INTERACTIVE_SELECTOR)) return;
+                onRowClick?.(row.original);
+              }
+            : undefined
+        }
+        onKeyDown={
+          clickable
+            ? (event) => {
+                if (event.target !== event.currentTarget) return;
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  onRowClick?.(row.original);
+                }
+              }
+            : undefined
+        }
+      >
+        {row.getVisibleCells().map((cell) => {
+          const size = cell.column.columnDef.size;
+          return (
+            <td
+              key={cell.id}
+              style={{
+                width: size ? `${size}px` : undefined,
+                maxWidth: size ? `${size}px` : undefined,
+              }}
+              className="h-10 px-3 py-1.5 align-middle truncate"
+            >
+              {flexRender(cell.column.columnDef.cell, cell.getContext())}
+            </td>
+          );
+        })}
+      </tr>
+    );
+  };
+
+  const virtualItems = shouldVirtualize ? virtualizer.getVirtualItems() : [];
+  const paddingTop = virtualItems.length > 0 ? virtualItems[0].start : 0;
+  const paddingBottom =
+    virtualItems.length > 0
+      ? Math.max(
+          0,
+          virtualizer.getTotalSize() -
+            virtualItems[virtualItems.length - 1].end,
+        )
+      : 0;
 
   return (
     <div className="space-y-3">
-      {toolbar && (
-        <div className="flex flex-wrap items-start gap-2">{toolbar}</div>
+      {(toolbar || exportConfig) && (
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="flex flex-wrap items-start gap-2">{toolbar}</div>
+          {exportConfig && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleExport}
+            >
+              <Download />
+              Export CSV
+            </Button>
+          )}
+        </div>
       )}
 
       <div
+        ref={scrollRef}
         className={cn(
           "relative overflow-auto rounded-lg border bg-card [contain:size]",
           tableHeight,
@@ -104,36 +232,37 @@ export function StatsDataTable<TData>({
             ))}
           </thead>
           <tbody className="divide-y divide-border/60">
-            {table.getRowModel().rows.length > 0 ? (
-              table.getRowModel().rows.map((row) => (
-                <tr
-                  key={row.id}
-                  className="transition-colors hover:bg-muted/30"
-                >
-                  {row.getVisibleCells().map((cell) => {
-                    const size = cell.column.columnDef.size;
-                    return (
+            {rows.length > 0 ? (
+              shouldVirtualize ? (
+                <>
+                  {paddingTop > 0 && (
+                    <tr aria-hidden="true" data-virtual-spacer="top">
                       <td
-                        key={cell.id}
-                        style={{
-                          width: size ? `${size}px` : undefined,
-                          maxWidth: size ? `${size}px` : undefined,
-                        }}
-                        className="h-10 px-3 py-1.5 align-middle truncate"
-                      >
-                        {flexRender(
-                          cell.column.columnDef.cell,
-                          cell.getContext(),
-                        )}
-                      </td>
-                    );
+                        colSpan={visibleColumnCount}
+                        style={{ height: paddingTop, padding: 0, border: 0 }}
+                      />
+                    </tr>
+                  )}
+                  {virtualItems.map((virtualRow) => {
+                    const row = rows[virtualRow.index];
+                    return row ? renderRow(row, virtualRow) : null;
                   })}
-                </tr>
-              ))
+                  {paddingBottom > 0 && (
+                    <tr aria-hidden="true" data-virtual-spacer="bottom">
+                      <td
+                        colSpan={visibleColumnCount}
+                        style={{ height: paddingBottom, padding: 0, border: 0 }}
+                      />
+                    </tr>
+                  )}
+                </>
+              ) : (
+                rows.map((row) => renderRow(row))
+              )
             ) : (
               <tr>
                 <td
-                  colSpan={columns.length}
+                  colSpan={visibleColumnCount}
                   className="h-64 px-3 py-12 text-center text-sm text-muted-foreground"
                 >
                   {emptyMessage}

@@ -1,113 +1,116 @@
-import { useLiveQuery } from "dexie-react-hooks";
-import { BarChart3, LoaderCircle } from "lucide-react";
-import { useState } from "react";
+import { Activity, Layers3, LoaderCircle } from "lucide-react";
+import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { Card, CardContent } from "@/components/ui/card";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import {
   Tabs,
   TabsContent,
-  TabsList,
-  TabsTrigger,
 } from "@/components/ui/tabs";
-import { db } from "@/db/database";
-import { STATS_RANGE_OPTIONS, type StatsRange } from "@/lib/stats/time-range";
+import { analyzeDataHealth } from "@/lib/stats/data-health";
+import {
+  parseStatsSearchParams,
+  serializeStatsSearchParams,
+  type StatsFilterState,
+  type StatsTab,
+} from "@/lib/stats/global-filters";
+import { useStatsData } from "@/lib/stats/queries";
+import { resolveCompareWindow, resolveTimeWindow } from "@/lib/stats/time-range";
 import { AlgorithmsTab } from "./AlgorithmsTab";
 import { MemoTab } from "./MemoTab";
 import { OverviewTab } from "./OverviewTab";
+import { StatsHeader } from "./StatsHeader";
+import { DataHealthBanner } from "./StatsUi";
 import { TimerTab } from "./TimerTab";
 import type { StatsData } from "./stats-data";
 
+function StatsPlaceholderTab({
+  title,
+  description,
+  icon: Icon,
+}: {
+  title: string;
+  description: string;
+  icon: typeof Activity;
+}) {
+  return (
+    <Card>
+      <CardContent className="flex min-h-40 flex-col items-center justify-center gap-2 p-6 text-center text-sm text-muted-foreground">
+        <Icon className="size-5" />
+        <p className="font-medium text-foreground">{title}</p>
+        <p className="font-medium text-foreground">Collecting data</p>
+        <p className="max-w-md text-xs">{description}</p>
+      </CardContent>
+    </Card>
+  );
+}
+
 export function StatsPage() {
-  const [range, setRange] = useState<StatsRange>("all");
-  const [activeTab, setActiveTab] = useState<string>("overview");
+  const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const filters = parseStatsSearchParams(searchParams);
+  const queryData = useStatsData(filters);
   const now = Date.now();
 
-  const handleTabChange = (val: string) => {
-    setActiveTab(val);
+  const primaryWindow = resolveTimeWindow(filters.range, now, {
+    start: filters.customStart,
+    end: filters.customEnd,
+  });
+  const compareWindow = filters.compareEnabled
+    ? resolveCompareWindow(
+        primaryWindow,
+        filters.compareMode,
+        {
+          start: filters.compareStart,
+          end: filters.compareEnd,
+        },
+        now,
+      )
+    : null;
+
+  const data: StatsData | undefined = queryData
+    ? {
+        ...queryData,
+        primaryWindow,
+        compareWindow,
+        dataHealth: analyzeDataHealth(queryData, now),
+      }
+    : undefined;
+
+  const updateFilters = (next: StatsFilterState) => {
+    const params = serializeStatsSearchParams(next);
+    const search = params.toString();
+    const nextSearch = search ? `?${search}` : "";
+    if (nextSearch === location.search) return;
+    navigate(
+      { pathname: location.pathname, search: nextSearch },
+      { replace: false },
+    );
+  };
+
+  const handleTabChange = (value: string) => {
+    const tab = value as StatsTab;
+    updateFilters({ ...filters, tab });
     const main = document.querySelector("main");
     if (main) {
       main.scrollTo({ top: 0, behavior: "instant" });
     }
   };
 
-  const data = useLiveQuery(async (): Promise<StatsData> => {
-    const [
-      timerSolves,
-      algorithmAttempts,
-      sessions,
-      memoPairs,
-      algorithms,
-      memoReviews,
-    ] = await Promise.all([
-      db.solves.where("trainerType").equals("timer").toArray(),
-      db.solves.where("trainerType").equals("algorithm").toArray(),
-      db.sessions.toArray(),
-      db.memoPairs.toArray(),
-      db.algorithms.toArray(),
-      db.memoReviews.toArray(),
-    ]);
-
-    return {
-      timerSolves,
-      algorithmAttempts,
-      sessions,
-      memoPairs,
-      algorithms,
-      memoReviews,
-    };
-  }, []);
-
   return (
     <div className="w-full space-y-6">
-      {/* Static page header */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight">
-            <BarChart3 className="size-5 text-muted-foreground" />
-            Statistics
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            Local practice analytics for timer, memo, and algorithm training.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <label
-            htmlFor="stats-range"
-            className="text-xs font-medium uppercase tracking-wide text-muted-foreground"
-          >
-            Range
-          </label>
-          <Select
-            value={range}
-            onValueChange={(value) => setRange(value as StatsRange)}
-          >
-            <SelectTrigger id="stats-range" className="w-40">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {STATS_RANGE_OPTIONS.map((option) => (
-                <SelectItem key={option.value} value={option.value}>
-                  {option.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-      </div>
+      <Tabs
+        value={filters.tab}
+        onValueChange={handleTabChange}
+        className="w-full space-y-6"
+      >
+        <StatsHeader
+          filters={filters}
+          onUpdateFilters={updateFilters}
+          sessions={data?.sessions}
+          subsets={data?.subsets}
+        />
 
-      <Tabs value={activeTab} onValueChange={handleTabChange} className="w-full space-y-6">
-        <TabsList className="w-full justify-start overflow-x-auto sm:w-fit">
-          <TabsTrigger value="overview">Overview</TabsTrigger>
-          <TabsTrigger value="timer">Timer</TabsTrigger>
-          <TabsTrigger value="memo">Memo</TabsTrigger>
-          <TabsTrigger value="algorithms">Algorithms</TabsTrigger>
-        </TabsList>
+        {data !== undefined && <DataHealthBanner issues={data.dataHealth} />}
 
         {data === undefined ? (
           <Card>
@@ -119,16 +122,36 @@ export function StatsPage() {
         ) : (
           <>
             <TabsContent value="overview" className="mt-0 focus-visible:outline-none">
-              <OverviewTab data={data} range={range} now={now} />
+              <OverviewTab
+                data={data}
+                range={filters.range}
+                now={now}
+                filters={filters}
+                onUpdateFilters={updateFilters}
+              />
             </TabsContent>
-            <TabsContent value="timer" className="mt-0 focus-visible:outline-none">
-              <TimerTab data={data} range={range} now={now} />
+            <TabsContent value="solves" className="mt-0 focus-visible:outline-none">
+              <TimerTab data={data} range={filters.range} now={now} />
             </TabsContent>
             <TabsContent value="memo" className="mt-0 focus-visible:outline-none">
-              <MemoTab data={data} range={range} now={now} />
+              <MemoTab data={data} range={filters.range} now={now} />
             </TabsContent>
             <TabsContent value="algorithms" className="mt-0 focus-visible:outline-none">
-              <AlgorithmsTab data={data} range={range} now={now} />
+              <AlgorithmsTab data={data} range={filters.range} now={now} />
+            </TabsContent>
+            <TabsContent value="scramble" className="mt-0 focus-visible:outline-none">
+              <StatsPlaceholderTab
+                title="Scramble"
+                description="Scramble verification accuracy, error types, and per-buffer breakdowns will appear here as attempts are recorded."
+                icon={Activity}
+              />
+            </TabsContent>
+            <TabsContent value="cubie" className="mt-0 focus-visible:outline-none">
+              <StatsPlaceholderTab
+                title="Cubie"
+                description="Per-letter accuracy, latency, and confusion patterns will appear here as cubie attempts are recorded."
+                icon={Layers3}
+              />
             </TabsContent>
           </>
         )}

@@ -375,6 +375,10 @@ function createViewId(): string {
   return `view-${Date.now()}-${viewCounter}`;
 }
 
+export function isStarterSavedView(id: string): boolean {
+  return STARTER_SAVED_VIEWS.some((view) => view.id === id);
+}
+
 export function saveView(
   name: string,
   state: StatsFilterState,
@@ -388,6 +392,19 @@ export function saveView(
 
   writeViews([...loadSavedViews(), view]);
   return view;
+}
+
+export function renameSavedView(
+  id: string,
+  name: string,
+): SavedStatsView[] {
+  const trimmed = name.trim();
+  if (!trimmed) return loadSavedViews();
+  const views = loadSavedViews().map((view) =>
+    view.id === id ? { ...view, name: trimmed } : view,
+  );
+  writeViews(views);
+  return views;
 }
 
 export function deleteSavedView(id: string): SavedStatsView[] {

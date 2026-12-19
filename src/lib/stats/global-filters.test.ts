@@ -4,8 +4,10 @@ import {
   SAVED_VIEWS_STORAGE_KEY,
   STARTER_SAVED_VIEWS,
   deleteSavedView,
+  isStarterSavedView,
   loadSavedViews,
   parseStatsSearchParams,
+  renameSavedView,
   saveView,
   serializeStatsSearchParams,
   type StatsFilterState,
@@ -134,6 +136,21 @@ describe("stats global filters", () => {
   it("trims names and falls back for unnamed views", () => {
     expect(saveView("  Focus  ", fullState).name).toBe("Focus");
     expect(saveView("   ", fullState).name).toBe("Untitled view");
+  });
+
+  it("renames saved views while keeping starter views identifiable", () => {
+    const saved = saveView("Original", fullState);
+    const views = renameSavedView(saved.id, "  Renamed  ");
+
+    expect(views.find((view) => view.id === saved.id)?.name).toBe("Renamed");
+    expect(loadSavedViews().find((view) => view.id === saved.id)?.name).toBe(
+      "Renamed",
+    );
+    expect(renameSavedView(saved.id, "   ")).toHaveLength(
+      STARTER_SAVED_VIEWS.length + 1,
+    );
+    expect(isStarterSavedView(STARTER_SAVED_VIEWS[0].id)).toBe(true);
+    expect(isStarterSavedView(saved.id)).toBe(false);
   });
 
   it("falls back to starter views when stored data is corrupt", () => {
