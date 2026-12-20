@@ -110,7 +110,9 @@ export function StatsPage() {
           subsets={data?.subsets}
         />
 
-        {data !== undefined && <DataHealthBanner issues={data.dataHealth} />}
+        {data !== undefined && filters.tab !== "overview" && (
+          <DataHealthBanner issues={data.dataHealth} />
+        )}
 
         {data === undefined ? (
           <Card>

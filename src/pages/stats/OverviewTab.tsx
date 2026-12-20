@@ -23,6 +23,7 @@ import {
   buildOverviewHeroMetrics,
   buildTrainingActivity,
   buildWhatChangedInsights,
+  type CalendarHeatmapDay,
   type PbKind,
   type TrainingActivityPoint,
 } from "@/lib/stats/overview";
@@ -34,9 +35,11 @@ import {
 import { formatDuration } from "@/lib/timer/solve-stats";
 import { cn } from "@/lib/utils";
 import type { StatsData } from "./stats-data";
+import { GoalsPanel } from "./GoalsPanel";
 import {
   Badge,
   ChartCard,
+  DataHealthBanner,
   EmptyChart,
   InsightCard,
   MetricCard,
@@ -200,16 +203,18 @@ export function OverviewTab({
           tooltip="Share of timer solves marked DNF in this range."
           icon={Brain}
         />
-        <MetricCard
-          label="Memo share"
-          value={formatPercent(hero.memoShare.value, 1)}
-          delta={hero.memoShare.deltaPoints}
-          deltaFormat="pp"
-          deltaLabel="vs previous period"
-          sampleCount={hero.memoShare.n}
-          tooltip="Share of total solve time spent memorizing on multi-phase solves."
-          icon={Layers3}
-        />
+        {multi.totalCount > 0 && (
+          <MetricCard
+            label="Memo share"
+            value={formatPercent(hero.memoShare.value, 1)}
+            delta={hero.memoShare.deltaPoints}
+            deltaFormat="pp"
+            deltaLabel="vs previous period"
+            sampleCount={hero.memoShare.n}
+            tooltip="Share of total solve time spent memorizing on multi-phase solves."
+            icon={Layers3}
+          />
+        )}
         <MetricCard
           label="Due reviews"
           value={String(hero.dueReviews.total)}
@@ -278,6 +283,43 @@ export function OverviewTab({
       <ChartCard
         title="Training calendar"
         description="Daily activity across the last 6 months. Select a day to filter the page."
+        tableData={{
+          columns: [
+            {
+              header: "Day",
+              accessor: (day: CalendarHeatmapDay) => day.dayKey,
+            },
+            {
+              header: "Total",
+              accessor: (day: CalendarHeatmapDay) => String(day.total),
+            },
+            {
+              header: "Timer",
+              accessor: (day: CalendarHeatmapDay) => String(day.timer),
+            },
+            {
+              header: "Algorithms",
+              accessor: (day: CalendarHeatmapDay) => String(day.algorithm),
+            },
+            {
+              header: "Memo",
+              accessor: (day: CalendarHeatmapDay) => String(day.memo),
+            },
+            {
+              header: "Scramble",
+              accessor: (day: CalendarHeatmapDay) => String(day.scramble),
+            },
+            {
+              header: "Cubie",
+              accessor: (day: CalendarHeatmapDay) => String(day.cubie),
+            },
+            {
+              header: "Minutes",
+              accessor: (day: CalendarHeatmapDay) => day.minutes.toFixed(1),
+            },
+          ],
+          rows: heatmapDays,
+        }}
       >
         <div className="space-y-3">
           <div
@@ -434,46 +476,51 @@ export function OverviewTab({
         </div>
       </section>
 
-      <ChartCard
-        title="Training activity"
-        description="Completed timer solves, algorithm attempts, and memo reviews by period."
-        sampleCount={activity.points.reduce((sum, point) => sum + point.total, 0)}
-        tableData={{
-          columns: [
-            {
-              header: "Period",
-              accessor: (point: TrainingActivityPoint) => point.label,
-            },
-            {
-              header: "Timer",
-              accessor: (point: TrainingActivityPoint) => String(point.timer),
-            },
-            {
-              header: "Algorithms",
-              accessor: (point: TrainingActivityPoint) =>
-                String(point.algorithm),
-            },
-            {
-              header: "Memo",
-              accessor: (point: TrainingActivityPoint) => String(point.memo),
-            },
-            {
-              header: "Total",
-              accessor: (point: TrainingActivityPoint) => String(point.total),
-            },
-          ],
-          rows: activity.points,
-        }}
-      >
-        {activity.points.some((point) => point.total > 0) ? (
-          <TrainingActivityChart points={activity.points} />
-        ) : (
-          <EmptyChart
-            message="No training activity in this range yet."
-            icon={TrendingUp}
-          />
-        )}
-      </ChartCard>
+      <GoalsPanel data={data} now={now} />
+
+      <div className="space-y-3">
+        <DataHealthBanner issues={data.dataHealth} />
+        <ChartCard
+          title="Training activity"
+          description="Training mix over time: completed timer solves, algorithm attempts, and memo reviews by period."
+          sampleCount={activity.points.reduce((sum, point) => sum + point.total, 0)}
+          tableData={{
+            columns: [
+              {
+                header: "Period",
+                accessor: (point: TrainingActivityPoint) => point.label,
+              },
+              {
+                header: "Timer",
+                accessor: (point: TrainingActivityPoint) => String(point.timer),
+              },
+              {
+                header: "Algorithms",
+                accessor: (point: TrainingActivityPoint) =>
+                  String(point.algorithm),
+              },
+              {
+                header: "Memo",
+                accessor: (point: TrainingActivityPoint) => String(point.memo),
+              },
+              {
+                header: "Total",
+                accessor: (point: TrainingActivityPoint) => String(point.total),
+              },
+            ],
+            rows: activity.points,
+          }}
+        >
+          {activity.points.some((point) => point.total > 0) ? (
+            <TrainingActivityChart points={activity.points} />
+          ) : (
+            <EmptyChart
+              message="No training activity in this range yet."
+              icon={TrendingUp}
+            />
+          )}
+        </ChartCard>
+      </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card className="flex flex-col justify-between">
