@@ -657,6 +657,7 @@ describe("StatsPage", () => {
     renderStatsPage("/stats?range=30d&compareEnabled=1");
 
     expect(await screen.findByText("Training calendar")).toBeTruthy();
+    expect(screen.getAllByText("Data health")).toHaveLength(1);
     expect(screen.getByTestId("calendar-heatmap")).toBeTruthy();
     expect(screen.getAllByTestId("heatmap-day").length).toBeGreaterThanOrEqual(
       150,

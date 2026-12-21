@@ -27,8 +27,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import type { BldMethod, Goal, GoalMetric } from "@/db/database";
-import type { SpeffzLetter } from "@/lib/cube/speffz";
+import type { Goal, GoalMetric } from "@/db/database";
 import {
   memoPairSupportsMode,
   memoReviewMode,
@@ -49,11 +48,14 @@ import {
 } from "@/lib/stats/goals";
 import { summarizeMemoSnapshot } from "@/lib/stats/memo-analytics";
 import {
+  useCoverageSettings,
+  type StatsCoverageSettings,
+} from "@/lib/stats/use-coverage-settings";
+import {
   applyPenaltyToTime,
   calculateAverageOfN,
   formatDuration,
 } from "@/lib/timer/solve-stats";
-import { useSettingsStore } from "@/stores/settings-store";
 import type { StatsData } from "./stats-data";
 import {
   Badge,
@@ -203,9 +205,9 @@ function inPrimaryWindow(
 }
 
 export interface GoalCoverageSettings {
-  primaryMethod: BldMethod;
-  cornerBuffer: SpeffzLetter;
-  edgeBuffer: SpeffzLetter;
+  primaryMethod: StatsCoverageSettings["primaryMethod"];
+  cornerBuffer: StatsCoverageSettings["cornerBuffer"];
+  edgeBuffer: StatsCoverageSettings["edgeBuffer"];
 }
 
 export interface GoalMetricComputation {
@@ -417,6 +419,7 @@ function computeWeeklyMinutes(data: StatsData, now: number): {
   return { value, series };
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function buildGoalMetricData(
   data: StatsData,
   settings: GoalCoverageSettings,
@@ -878,14 +881,7 @@ export function GoalsPanel({
   data: StatsData;
   now?: number;
 }) {
-  const storedPrimaryMethod = useSettingsStore((state) => state.primaryMethod);
-  const storedCornerBuffer = useSettingsStore((state) => state.cornerBuffer);
-  const storedEdgeBuffer = useSettingsStore((state) => state.edgeBuffer);
-  const primaryMethod =
-    (storedPrimaryMethod as BldMethod | undefined) ?? "3style";
-  const cornerBuffer =
-    (storedCornerBuffer as SpeffzLetter | undefined) ?? "C";
-  const edgeBuffer = (storedEdgeBuffer as SpeffzLetter | undefined) ?? "C";
+  const { primaryMethod, cornerBuffer, edgeBuffer } = useCoverageSettings();
 
   const [goals, setGoals] = useState<Goal[]>(() => data.goals);
   const goalsPropKey = JSON.stringify(data.goals);

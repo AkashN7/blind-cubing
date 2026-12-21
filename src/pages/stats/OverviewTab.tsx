@@ -32,6 +32,7 @@ import {
   buildTimerSessionSummaries,
   summarizeTimerMode,
 } from "@/lib/stats/timer-analytics";
+import { useCoverageSettings } from "@/lib/stats/use-coverage-settings";
 import { formatDuration } from "@/lib/timer/solve-stats";
 import { cn } from "@/lib/utils";
 import type { StatsData } from "./stats-data";
@@ -114,7 +115,12 @@ export function OverviewTab({
   filters?: StatsFilterState;
   onUpdateFilters?: (next: StatsFilterState) => void;
 }) {
-  const timerSolves = filterByRange(data.timerSolves, range, now);
+  const coverageSettings = useCoverageSettings();
+  const timerSolves = filterByRange(
+    data.timerSolves,
+    data.primaryWindow ?? range,
+    now,
+  );
   const single = summarizeTimerMode(timerSolves, "single");
   const multi = summarizeTimerMode(timerSolves, "multi");
   const memoSnapshot = summarizeMemoSnapshot(data.memoPairs, now);
@@ -123,7 +129,7 @@ export function OverviewTab({
     data.timerSolves,
     data.algorithmAttempts,
     data.memoReviews,
-    range,
+    data.primaryWindow ?? range,
     now,
   );
   const mostMissed = buildMemoMostMissed(data.memoPairs, 5);
@@ -146,7 +152,10 @@ export function OverviewTab({
     compareWindow,
     now,
   );
-  const focusNext = buildFocusNextItems(data, now);
+  const focusNext = buildFocusNextItems(
+    { ...data, coverageSettings },
+    now,
+  );
   const dueReadiness = buildDueReadinessSummary(
     data.memoPairs,
     data.algorithms,

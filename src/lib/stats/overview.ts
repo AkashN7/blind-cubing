@@ -89,7 +89,7 @@ export function buildTrainingActivity(
   timerSolves: readonly Solve[],
   algorithmSolves: readonly Solve[],
   memoReviews: readonly MemoReviewEvent[],
-  range: StatsRange,
+  range: StatsRange | TimeWindow,
   now = Date.now(),
 ): TrainingActivity {
   const timers = filterByRange(
