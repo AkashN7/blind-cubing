@@ -256,9 +256,9 @@ describe("StatsPage", () => {
     expect(screen.getByTestId("training-chart")).toBeTruthy();
 
     await user.click(screen.getByRole("tab", { name: "Solves" }));
-    expect(await screen.findByText("Attempt progression")).toBeTruthy();
-    expect(screen.getByText("Single-phase (1)")).toBeTruthy();
-    expect(screen.getByText("Memo / execution (1)")).toBeTruthy();
+    expect(await screen.findByText("Solve log")).toBeTruthy();
+    expect(screen.getByText("Single-phase solves")).toBeTruthy();
+    expect(screen.getByText("Multi-phase solves")).toBeTruthy();
 
     await user.click(screen.getAllByRole("button", { name: "View" })[0]);
     const timerDialog = await screen.findByRole("dialog");
@@ -414,7 +414,7 @@ describe("StatsPage", () => {
       expect(screen.queryByRole("button", { name: /next page/i })).toBeNull();
 
       // Check that entries count is displayed instead
-      expect(screen.getAllByText("1 entry").length).toBe(2);
+      expect(screen.getByText("2 entries")).toBeTruthy();
 
       // Go to Memo tab
       await user.click(screen.getByRole("tab", { name: "Memo" }));

@@ -133,7 +133,13 @@ export function StatsPage() {
               />
             </TabsContent>
             <TabsContent value="solves" className="mt-0 focus-visible:outline-none">
-              <TimerTab data={data} range={filters.range} now={now} />
+              <TimerTab
+                data={data}
+                range={filters.range}
+                now={now}
+                filters={filters}
+                onUpdateFilters={updateFilters}
+              />
             </TabsContent>
             <TabsContent value="memo" className="mt-0 focus-visible:outline-none">
               <MemoTab data={data} range={filters.range} now={now} />

@@ -298,6 +298,7 @@ export function ChartCard<T = unknown>({
   tableData,
   sampleCount,
   minSample,
+  minSampleHref,
   defaultView = "chart",
 }: {
   title: string;
@@ -308,6 +309,7 @@ export function ChartCard<T = unknown>({
   tableData?: ChartTableData<T>;
   sampleCount?: number;
   minSample?: { actual: number; required: number };
+  minSampleHref?: string;
   defaultView?: "chart" | "table";
 }) {
   const [view, setView] = useState<"chart" | "table">(defaultView);
@@ -347,6 +349,11 @@ export function ChartCard<T = unknown>({
               Need ≥ {formatCount(minSample.required)} samples (currently{" "}
               {formatCount(minSample.actual)}).
             </p>
+            {minSampleHref && (
+              <Button asChild variant="outline" size="sm" className="mt-2">
+                <Link to={minSampleHref}>Open timer</Link>
+              </Button>
+            )}
           </div>
         ) : tableData && effectiveView === "table" ? (
           <div className="max-h-72 overflow-auto rounded-lg border">
