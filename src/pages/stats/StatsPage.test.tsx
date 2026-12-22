@@ -229,6 +229,15 @@ function searchParam(name: string): string | null {
   ).get(name);
 }
 
+function memoMetricValue(label: string): string | null {
+  for (const labelElement of screen.getAllByText(label)) {
+    const card = labelElement.closest("div.rounded-xl");
+    const value = card?.querySelector("div.text-2xl");
+    if (value) return value.textContent;
+  }
+  throw new Error(`Could not find metric card for ${label}`);
+}
+
 describe("StatsPage", () => {
   beforeEach(() => {
     localStorage.clear();
@@ -271,8 +280,8 @@ describe("StatsPage", () => {
     );
 
     await user.click(screen.getByRole("tab", { name: "Memo" }));
-    expect(await screen.findByText("Pair performance")).toBeTruthy();
-    expect(screen.getAllByText("Apple").length).toBeGreaterThan(0);
+    expect(await screen.findByText("Due forecast")).toBeTruthy();
+    expect(screen.getByTestId("memo-status-list")).toBeTruthy();
 
     await user.click(screen.getByRole("tab", { name: "Algorithms" }));
     expect(await screen.findByText("Algorithm performance")).toBeTruthy();
@@ -308,21 +317,12 @@ describe("StatsPage", () => {
     renderStatsPage();
 
     await user.click(screen.getByRole("tab", { name: "Memo" }));
-    expect(await screen.findByText("Pair performance")).toBeTruthy();
-    expect(
-      screen.getByText(
-        "Pair → Word review counts, accuracy, and scheduled review status.",
-      ),
-    ).toBeTruthy();
-    expect(screen.getByText("2 correct · 1 missed")).toBeTruthy();
+    expect(await screen.findByText("Due forecast")).toBeTruthy();
+    expect(memoMetricValue("Due now")).toBe("1");
 
     await user.click(screen.getByRole("tab", { name: "Word → Pair" }));
-    expect(
-      await screen.findByText(
-        "Word → Pair review counts, accuracy, and scheduled review status.",
-      ),
-    ).toBeTruthy();
-    expect(screen.getByText("0 correct · 0 missed")).toBeTruthy();
+    expect(await screen.findByText("Due forecast")).toBeTruthy();
+    expect(memoMetricValue("Due now")).toBe("0");
 
     await user.click(screen.getByRole("tab", { name: "Overview" }));
     expect(await screen.findByText("1 of 4 pairs reviewed")).toBeTruthy();
@@ -389,7 +389,7 @@ describe("StatsPage", () => {
     expect(await screen.findByText("No timer solves yet")).toBeTruthy();
 
     await user.click(screen.getByRole("tab", { name: "Memo" }));
-    expect(await screen.findByText("Pair performance")).toBeTruthy();
+    expect(await screen.findByText("Due forecast")).toBeTruthy();
 
     await user.click(screen.getByRole("tab", { name: "Algorithms" }));
     expect(await screen.findByText("No algorithm data yet")).toBeTruthy();
@@ -419,7 +419,8 @@ describe("StatsPage", () => {
       // Go to Memo tab
       await user.click(screen.getByRole("tab", { name: "Memo" }));
       expect(scrollToMock).toHaveBeenCalled();
-      expect(screen.getByText("2 entries")).toBeTruthy();
+      await user.click(screen.getByRole("tab", { name: "Log" }));
+      expect(screen.getByText("1 entry")).toBeTruthy();
       expect(screen.queryByRole("button", { name: /next page/i })).toBeNull();
     } finally {
       document.body.removeChild(mainEl);
