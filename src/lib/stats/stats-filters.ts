@@ -15,7 +15,9 @@ import { getAlgorithmVerificationState } from "@/lib/algorithms/algorithm-verifi
 import { memoReviewMode } from "@/lib/memo/memo-progress";
 import type {
   AlgorithmAttemptRow,
+  AlgorithmLogRow,
   AlgorithmPerformanceRow,
+  AlgorithmPerformanceRowV2,
 } from "./algorithm-analytics";
 import type { StatsFilterState } from "./global-filters";
 import type { MemoPairRow } from "./memo-analytics";
@@ -73,6 +75,62 @@ export function filterAlgorithmPerformanceRows(
       return false;
     }
     if (hint === "hint" && row.hintedAttempts === 0) return false;
+    return true;
+  });
+}
+
+export function filterAlgorithmPerformanceRowsV2(
+  rows: readonly AlgorithmPerformanceRowV2[],
+  filters: readonly ActiveFilter[],
+): AlgorithmPerformanceRowV2[] {
+  const targetTerms = filterTerms(filters, "stats_target");
+  const algorithmTerms = filterTerms(filters, "stats_algorithm");
+  const method = filterValue(filters, "stats_method");
+  const pieceType = filterValue(filters, "stats_pieceType");
+  const verification = filterValue(filters, "stats_verification");
+  const hint = filterValue(filters, "stats_hint");
+
+  return rows.filter((row) => {
+    if (!includesAnyTerm(row.algorithm.target, targetTerms)) return false;
+    if (!includesAnyTerm(row.algorithm.algorithm, algorithmTerms)) return false;
+    if (method && row.algorithm.method !== method) return false;
+    if (pieceType && row.algorithm.pieceType !== pieceType) return false;
+    if (verification && row.verification !== verification) return false;
+    if (
+      hint === "clean" &&
+      (row.attempts === 0 ||
+        row.unassistedAttempts === 0 ||
+        row.hintedAttempts > 0)
+    ) {
+      return false;
+    }
+    if (hint === "hint" && row.hintedAttempts === 0) return false;
+    return true;
+  });
+}
+
+export function filterAlgorithmLogRows(
+  rows: readonly AlgorithmLogRow[],
+  filters: readonly ActiveFilter[],
+): AlgorithmLogRow[] {
+  const targetTerms = filterTerms(filters, "stats_target");
+  const algorithmTerms = filterTerms(filters, "stats_algorithm");
+  const method = filterValue(filters, "stats_method");
+  const pieceType = filterValue(filters, "stats_pieceType");
+  const verification = filterValue(filters, "stats_verification");
+  const hint = filterValue(filters, "stats_hint");
+  const sessionTerms = filterTerms(filters, "stats_session");
+
+  return rows.filter((row) => {
+    if (!includesAnyTerm(row.target, targetTerms)) return false;
+    if (!includesAnyTerm(row.algorithmText, algorithmTerms)) return false;
+    if (method && row.algorithm?.method !== method) return false;
+    if (pieceType && row.algorithm?.pieceType !== pieceType) return false;
+    if (verification && row.verification !== verification) return false;
+    if (!includesAnyTerm(row.sessionName, sessionTerms)) return false;
+    const hinted = row.hintUsed || row.outcome === "revealed";
+    if (hint === "clean" && hinted) return false;
+    if (hint === "hint" && !hinted) return false;
     return true;
   });
 }

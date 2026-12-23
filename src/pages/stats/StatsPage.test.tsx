@@ -284,8 +284,11 @@ describe("StatsPage", () => {
     expect(screen.getByTestId("memo-status-list")).toBeTruthy();
 
     await user.click(screen.getByRole("tab", { name: "Algorithms" }));
+    expect(await screen.findByText("Coverage matrix")).toBeTruthy();
+    await user.click(screen.getByRole("tab", { name: "Performance" }));
     expect(await screen.findByText("Algorithm performance")).toBeTruthy();
-    expect(screen.getByText("Recent attempts")).toBeTruthy();
+    await user.click(screen.getByRole("tab", { name: "Log" }));
+    expect(await screen.findByText("Attempt log")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "View" }));
 
     const algorithmDialog = await screen.findByRole("dialog");
@@ -333,6 +336,7 @@ describe("StatsPage", () => {
     renderStatsPage();
 
     await user.click(screen.getByRole("tab", { name: "Algorithms" }));
+    await user.click(screen.getByRole("tab", { name: "Performance" }));
     expect(await screen.findByText("Algorithm performance")).toBeTruthy();
     expect(screen.queryByText("Method mix")).toBeNull();
 
@@ -353,6 +357,7 @@ describe("StatsPage", () => {
     renderStatsPage();
 
     await user.click(screen.getByRole("tab", { name: "Algorithms" }));
+    await user.click(screen.getByRole("tab", { name: "Performance" }));
     expect(await screen.findByText("Algorithm performance")).toBeTruthy();
 
     await user.click(screen.getAllByRole("button", { name: "Add filter" })[0]);

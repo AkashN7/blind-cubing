@@ -8,8 +8,13 @@ import type {
   ScrambleAttempt,
   Solve,
 } from "@/db/database";
-import type { ActiveFilter } from "@/lib/filters/filter-definitions";
-import type { AlgorithmAttemptRow, AlgorithmPerformanceRow } from "./algorithm-analytics";
+import { HINT_OPTIONS, type ActiveFilter } from "@/lib/filters/filter-definitions";
+import type {
+  AlgorithmAttemptRow,
+  AlgorithmLogRow,
+  AlgorithmPerformanceRow,
+  AlgorithmPerformanceRowV2,
+} from "./algorithm-analytics";
 import { DEFAULT_STATS_FILTER_STATE } from "./global-filters";
 import type { MemoPairRow } from "./memo-analytics";
 import {
@@ -19,7 +24,9 @@ import {
   applyGlobalScrambleFilters,
   applyGlobalSolveFilters,
   filterAlgorithmAttemptRows,
+  filterAlgorithmLogRows,
   filterAlgorithmPerformanceRows,
+  filterAlgorithmPerformanceRowsV2,
   filterMemoPairRows,
   filterTimerSessionRows,
   filterTimerSolveRows,
@@ -148,6 +155,68 @@ function attemptRow(
     timestamp: now,
     ...overrides,
   };
+}
+
+function performanceRowV2(
+  overrides: Partial<AlgorithmPerformanceRowV2> = {},
+): AlgorithmPerformanceRowV2 {
+  return {
+    algorithm: algorithm(),
+    verification: "valid",
+    attempts: 4,
+    unassistedAttempts: 3,
+    hintedAttempts: 1,
+    hintRate: 0.25,
+    averageMs: 12_000,
+    unassistedAverageMs: 10_000,
+    medianMs: 12_000,
+    unassistedMedianMs: 10_000,
+    hintedMedianMs: 18_000,
+    p90Ms: 14_000,
+    cv: 0.1,
+    bestMs: 9_000,
+    lastMs: 10_000,
+    lastAt: now,
+    moveCount: 4,
+    timePerMoveMs: 2_500,
+    attemptsSincePb: 0,
+    trendSlopeMsPerAttempt: -10,
+    stalled: false,
+    overdueDays: 0,
+    dueNow: false,
+    weakSpotScore: 20,
+    capturedOutcomeCount: 4,
+    capturedPassRate: 0.75,
+    stopped: false,
+    ...overrides,
+  };
+}
+
+function logRow(overrides: Partial<AlgorithmLogRow> = {}): AlgorithmLogRow {
+  const currentAlgorithm = algorithm();
+  const base: AlgorithmLogRow = {
+    id: 1,
+    solve: solve(),
+    timestamp: now,
+    algorithmId: currentAlgorithm.id,
+    algorithm: currentAlgorithm,
+    target: "AB",
+    algorithmText: "[R U R', D]",
+    algorithmSource: "current",
+    algorithmSnapshot: null,
+    verification: "valid",
+    verificationLabel: "Verified",
+    outcome: "success",
+    outcomeLabel: "Success",
+    hintUsed: false,
+    dnf: false,
+    penalty: "none",
+    durationMs: 10_000,
+    intervalBefore: 2,
+    sessionId: "session-1",
+    sessionName: "Morning drills",
+  };
+  return { ...base, ...overrides };
 }
 
 function memoEvent(
@@ -514,6 +583,190 @@ describe("stats filters", () => {
         activeFilter("stats_hint", "hint"),
       ]).map((row) => row.id),
     ).toEqual([2]);
+  });
+
+  it("filters V2 algorithm performance rows including unassisted zero-attempt guards", () => {
+    const rows = [
+      performanceRowV2(),
+      performanceRowV2({
+        algorithm: algorithm({
+          id: "alg-2",
+          method: "m2",
+          pieceType: "corner",
+          buffer: "A",
+          target: "CD",
+          algorithm: "M2 U",
+        }),
+        verification: "unverified",
+        attempts: 2,
+        unassistedAttempts: 2,
+        hintedAttempts: 0,
+        hintRate: 0,
+      }),
+      performanceRowV2({
+        algorithm: algorithm({
+          id: "alg-3",
+          method: "op",
+          pieceType: "edge",
+          buffer: "C",
+          target: "EF",
+          algorithm: "R U",
+        }),
+        verification: "unsupported",
+        attempts: 0,
+        unassistedAttempts: 0,
+        hintedAttempts: 0,
+        hintRate: null,
+        capturedPassRate: null,
+        weakSpotScore: null,
+      }),
+    ];
+
+    expect(filterAlgorithmPerformanceRowsV2(rows, [])).toHaveLength(3);
+    expect(
+      filterAlgorithmPerformanceRowsV2(rows, [
+        activeFilter("stats_target", "cd, zz"),
+      ]).map((row) => row.algorithm.id),
+    ).toEqual(["alg-2"]);
+    expect(
+      filterAlgorithmPerformanceRowsV2(rows, [
+        activeFilter("stats_algorithm", "r u"),
+      ]).map((row) => row.algorithm.id),
+    ).toEqual(["alg-1", "alg-3"]);
+    expect(
+      filterAlgorithmPerformanceRowsV2(rows, [
+        activeFilter("stats_method", "m2"),
+      ]).map((row) => row.algorithm.id),
+    ).toEqual(["alg-2"]);
+    expect(
+      filterAlgorithmPerformanceRowsV2(rows, [
+        activeFilter("stats_pieceType", "corner"),
+      ]).map((row) => row.algorithm.id),
+    ).toEqual(["alg-2"]);
+    expect(
+      filterAlgorithmPerformanceRowsV2(rows, [
+        activeFilter("stats_verification", "unsupported"),
+      ]).map((row) => row.algorithm.id),
+    ).toEqual(["alg-3"]);
+    expect(
+      filterAlgorithmPerformanceRowsV2(rows, [
+        activeFilter("stats_hint", "clean"),
+      ]).map((row) => row.algorithm.id),
+    ).toEqual(["alg-2"]);
+    expect(
+      filterAlgorithmPerformanceRowsV2(rows, [
+        activeFilter("stats_hint", "hint"),
+      ]).map((row) => row.algorithm.id),
+    ).toEqual(["alg-1"]);
+    expect(
+      filterAlgorithmPerformanceRowsV2(rows, [
+        activeFilter("stats_method", "m2"),
+        activeFilter("stats_verification", "unverified"),
+      ]).map((row) => row.algorithm.id),
+    ).toEqual(["alg-2"]);
+  });
+
+  it("filters algorithm log rows by target, algorithm, method, piece, verification, hint, and session", () => {
+    const m2Algorithm = algorithm({
+      id: "alg-2",
+      method: "m2",
+      pieceType: "corner",
+      buffer: "A",
+      target: "CD",
+      algorithm: "M2 U",
+    });
+    const rows = [
+      logRow(),
+      logRow({
+        id: 2,
+        algorithmId: "alg-2",
+        algorithm: m2Algorithm,
+        target: "CD",
+        algorithmText: "M2 U",
+        verification: "unverified",
+        verificationLabel: "Unverified",
+        outcome: "revealed",
+        outcomeLabel: "Revealed",
+        hintUsed: true,
+        sessionId: "session-2",
+        sessionName: "Evening practice",
+        durationMs: null,
+      }),
+      logRow({
+        id: 3,
+        algorithmId: "gone",
+        algorithm: null,
+        target: "XY",
+        algorithmText: "Deleted",
+        algorithmSource: "deleted",
+        verification: null,
+        verificationLabel: "Deleted",
+        outcome: null,
+        outcomeLabel: "Unassisted (legacy)",
+        sessionId: "session-2",
+        sessionName: "Evening practice",
+      }),
+    ];
+
+    expect(filterAlgorithmLogRows(rows, [])).toHaveLength(3);
+    expect(
+      filterAlgorithmLogRows(rows, [activeFilter("stats_target", "cd, zz")]).map(
+        (row) => row.id,
+      ),
+    ).toEqual([2]);
+    expect(
+      filterAlgorithmLogRows(rows, [
+        activeFilter("stats_algorithm", "m2"),
+      ]).map((row) => row.id),
+    ).toEqual([2]);
+    expect(
+      filterAlgorithmLogRows(rows, [
+        activeFilter("stats_method", "m2"),
+      ]).map((row) => row.id),
+    ).toEqual([2]);
+    expect(
+      filterAlgorithmLogRows(rows, [
+        activeFilter("stats_pieceType", "corner"),
+      ]).map((row) => row.id),
+    ).toEqual([2]);
+    expect(
+      filterAlgorithmLogRows(rows, [
+        activeFilter("stats_verification", "valid"),
+      ]).map((row) => row.id),
+    ).toEqual([1]);
+    expect(
+      filterAlgorithmLogRows(rows, [
+        activeFilter("stats_session", "evening"),
+      ]).map((row) => row.id),
+    ).toEqual([2, 3]);
+    expect(
+      filterAlgorithmLogRows(rows, [
+        activeFilter("stats_hint", "clean"),
+      ]).map((row) => row.id),
+    ).toEqual([1, 3]);
+    expect(
+      filterAlgorithmLogRows(rows, [activeFilter("stats_hint", "hint")]).map(
+        (row) => row.id,
+      ),
+    ).toEqual([2]);
+    expect(
+      filterAlgorithmLogRows(rows, [
+        activeFilter("stats_target", "ab"),
+        activeFilter("stats_session", "morning"),
+      ]).map((row) => row.id),
+    ).toEqual([1]);
+    expect(
+      filterAlgorithmLogRows(rows, [activeFilter("stats_target", " , ")]),
+    ).toHaveLength(3);
+  });
+
+  it("labels the stats hint option as Unassisted", () => {
+    expect(HINT_OPTIONS.find((option) => option.value === "clean")?.label).toBe(
+      "Unassisted",
+    );
+    expect(HINT_OPTIONS.some((option) => /clean/i.test(option.label))).toBe(
+      false,
+    );
   });
 
   it("filters timer sessions and solves by session name", () => {

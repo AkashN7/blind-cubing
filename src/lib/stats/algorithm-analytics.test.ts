@@ -3,11 +3,13 @@ import type { Algorithm, Solve } from "@/db/database";
 import { METHOD_LABELS } from "@/lib/algorithms/method-labels";
 import { getPossiblePairLetters } from "@/lib/training/possible-pairs";
 import {
+  analyzeAlgorithmLapsesAndAdherence,
   buildAlgorithmActivity,
   buildAlgorithmAttemptRows,
   buildAlgorithmCoverageMatrix,
   buildAlgorithmDistribution,
   buildAlgorithmDrillRecommendations,
+  buildAlgorithmLogRows,
   buildAlgorithmMethodCounts,
   buildAlgorithmPerformanceRows,
   buildAlgorithmPerformanceRowsV2,
@@ -16,6 +18,8 @@ import {
   buildAlgorithmVerificationBreakdown,
   compareAlgorithmMethodsAndBuffers,
   expectedTargetsForGroup,
+  getAlgorithmAttemptOutcomeLabel,
+  getAlgorithmVerificationLabel,
   summarizeAlgorithmAttempts,
   summarizeAlgorithmAttemptsV2,
   summarizeAlgorithms,
@@ -712,5 +716,263 @@ describe("algorithm analytics", () => {
         .filter((bucket) => bucket.key !== "new" && bucket.key !== "21d+")
         .every((bucket) => bucket.attempts === 0 && bucket.passRate === null),
     ).toBe(true);
+  });
+
+  it("labels verification states and attempt outcomes without legacy wording", () => {
+    expect(getAlgorithmVerificationLabel("valid")).toBe("Verified");
+    expect(getAlgorithmVerificationLabel("invalid")).toBe("Invalid");
+    expect(getAlgorithmVerificationLabel("unverified")).toBe("Unverified");
+    expect(getAlgorithmVerificationLabel("unsupported")).toBe("Unsupported");
+
+    expect(getAlgorithmAttemptOutcomeLabel({ outcome: "success" })).toBe(
+      "Success",
+    );
+    expect(getAlgorithmAttemptOutcomeLabel({ outcome: "fail" })).toBe("Fail");
+    expect(getAlgorithmAttemptOutcomeLabel({ outcome: "revealed" })).toBe(
+      "Revealed",
+    );
+    expect(getAlgorithmAttemptOutcomeLabel({ hintUsed: true })).toBe("Revealed");
+    expect(getAlgorithmAttemptOutcomeLabel({ hintUsed: false })).toBe(
+      "Unassisted (legacy)",
+    );
+    expect(getAlgorithmAttemptOutcomeLabel({})).toBe("Unassisted (legacy)");
+  });
+
+  it("measures lapses, recovery, and guarded rates from captured outcomes", () => {
+    const base = now - 10 * DAY_MS;
+    const attempts = [
+      attempt({
+        id: 1,
+        algorithmId: "alg-a",
+        timestamp: base + 1000,
+        intervalBefore: 2,
+        outcome: "fail",
+      }),
+      attempt({
+        id: 2,
+        algorithmId: "alg-a",
+        timestamp: base + 2000,
+        intervalBefore: 5,
+        outcome: "success",
+      }),
+      attempt({
+        id: 3,
+        algorithmId: "alg-a",
+        timestamp: base + 3000,
+        intervalBefore: 0,
+        outcome: "revealed",
+      }),
+      attempt({
+        id: 4,
+        algorithmId: "alg-a",
+        timestamp: base + 4000,
+        intervalBefore: 3,
+        outcome: "success",
+      }),
+      attempt({
+        id: 5,
+        algorithmId: "alg-b",
+        timestamp: base + 1000,
+        intervalBefore: 1,
+        outcome: "revealed",
+      }),
+      attempt({
+        id: 6,
+        algorithmId: "alg-b",
+        timestamp: base + 2000,
+        intervalBefore: 2,
+        outcome: "fail",
+      }),
+      attempt({
+        id: 7,
+        algorithmId: "alg-b",
+        timestamp: base + 3000,
+        intervalBefore: 4,
+        outcome: "fail",
+      }),
+      attempt({
+        id: 8,
+        algorithmId: "alg-b",
+        timestamp: base + 4000,
+        outcome: "success",
+      }),
+      attempt({ id: 9, algorithmId: "alg-c", timestamp: base + 5000 }),
+      attempt({
+        id: 10,
+        trainerType: "timer",
+        algorithmId: undefined,
+        timestamp: base + 6000,
+      }),
+    ];
+
+    const lapses = analyzeAlgorithmLapsesAndAdherence(attempts);
+    expect(lapses).toMatchObject({
+      totalCount: 9,
+      outcomeCapturedCount: 8,
+      intervalCapturedCount: 7,
+      lapseOpportunities: 6,
+      lapses: 4,
+      recoveryOpportunities: 5,
+      recoveries: 3,
+    });
+    expect(lapses.lapseRate).toBeCloseTo(4 / 6);
+    expect(lapses.recoveryRate).toBeCloseTo(3 / 5);
+
+    expect(
+      analyzeAlgorithmLapsesAndAdherence([
+        attempt({ id: 20, timestamp: base }),
+        attempt({ id: 21, timestamp: base + 1000 }),
+      ]),
+    ).toEqual({
+      totalCount: 2,
+      outcomeCapturedCount: 0,
+      intervalCapturedCount: 0,
+      lapseOpportunities: 0,
+      lapses: 0,
+      lapseRate: null,
+      recoveryOpportunities: 0,
+      recoveries: 0,
+      recoveryRate: null,
+    });
+  });
+
+  it("builds algorithm log rows with snapshots, current, deleted, sessions, and duration guards", () => {
+    const base = now - DAY_MS;
+    const algorithms = [
+      algorithm("current", {
+        target: "AB",
+        algorithm: "R U R'",
+        verificationStatus: "valid",
+        verifiedAlgorithm: "R U R'",
+      }),
+      algorithm("snapshotted", {
+        target: "AC",
+        algorithm: "CURRENT TEXT",
+        verificationStatus: "invalid",
+        verifiedAlgorithm: "CURRENT TEXT",
+      }),
+    ];
+    const sessions = [
+      {
+        id: "session-1",
+        name: "Morning drills",
+        trainerType: "algorithm" as const,
+        createdAt: base,
+        lastUsedAt: now,
+      },
+    ];
+    const attempts = [
+      attempt({
+        id: 1,
+        algorithmId: "snapshotted",
+        algorithmSnapshot: "R U",
+        timestamp: base + 1000,
+        totalTimeMs: 4000,
+        hintUsed: true,
+        outcome: "revealed",
+        intervalBefore: 2,
+        sessionId: "session-1",
+      }),
+      attempt({
+        id: 2,
+        algorithmId: "current",
+        timestamp: base + 2000,
+        totalTimeMs: 5000,
+        outcome: "success",
+        sessionId: "session-1",
+      }),
+      attempt({
+        id: 3,
+        algorithmId: "current",
+        timestamp: base + 3000,
+        totalTimeMs: 6000,
+        sessionId: "session-1",
+      }),
+      attempt({
+        id: 4,
+        algorithmId: "missing-id",
+        timestamp: base + 4000,
+        totalTimeMs: 7000,
+        sessionId: "unknown-session",
+      }),
+      attempt({
+        id: 5,
+        algorithmId: "current",
+        timestamp: base + 5000,
+        totalTimeMs: 0,
+        hintUsed: true,
+        sessionId: "session-1",
+      }),
+      attempt({
+        id: 6,
+        algorithmId: "current",
+        timestamp: base + 6000,
+        totalTimeMs: 8000,
+        penalty: "DNF",
+        outcome: "fail",
+        sessionId: "session-1",
+      }),
+      attempt({
+        id: 7,
+        trainerType: "timer",
+        algorithmId: undefined,
+        timestamp: base + 7000,
+      }),
+    ];
+
+    const rows = buildAlgorithmLogRows(attempts, algorithms, sessions);
+    expect(rows.map((row) => row.id)).toEqual([6, 5, 4, 3, 2, 1]);
+
+    expect(rows.find((row) => row.id === 1)).toMatchObject({
+      target: "AC",
+      algorithmText: "R U",
+      algorithmSnapshot: "R U",
+      algorithmSource: "snapshot",
+      verification: "invalid",
+      verificationLabel: "Invalid",
+      outcome: "revealed",
+      outcomeLabel: "Revealed",
+      hintUsed: true,
+      durationMs: 4000,
+      intervalBefore: 2,
+      sessionName: "Morning drills",
+    });
+    expect(rows.find((row) => row.id === 2)).toMatchObject({
+      target: "AB",
+      algorithmText: "R U R'",
+      algorithmSource: "current",
+      verification: "valid",
+      verificationLabel: "Verified",
+      outcomeLabel: "Success",
+      durationMs: 5000,
+      sessionName: "Morning drills",
+    });
+    expect(rows.find((row) => row.id === 3)).toMatchObject({
+      outcome: null,
+      outcomeLabel: "Unassisted (legacy)",
+      durationMs: 6000,
+    });
+    expect(rows.find((row) => row.id === 4)).toMatchObject({
+      algorithm: null,
+      algorithmId: "missing-id",
+      target: "missing-id",
+      algorithmText: "Deleted",
+      algorithmSource: "deleted",
+      verification: null,
+      verificationLabel: "Deleted",
+      outcomeLabel: "Unassisted (legacy)",
+      sessionName: "unknown-session",
+    });
+    expect(rows.find((row) => row.id === 5)).toMatchObject({
+      hintUsed: true,
+      outcomeLabel: "Revealed",
+      durationMs: null,
+    });
+    expect(rows.find((row) => row.id === 6)).toMatchObject({
+      dnf: true,
+      penalty: "DNF",
+      outcomeLabel: "Fail",
+      durationMs: Number.POSITIVE_INFINITY,
+    });
   });
 });

@@ -151,7 +151,13 @@ export function StatsPage() {
               />
             </TabsContent>
             <TabsContent value="algorithms" className="mt-0 focus-visible:outline-none">
-              <AlgorithmsTab data={data} range={filters.range} now={now} />
+              <AlgorithmsTab
+                data={data}
+                range={filters.range}
+                now={now}
+                filters={filters}
+                onUpdateFilters={updateFilters}
+              />
             </TabsContent>
             <TabsContent value="scramble" className="mt-0 focus-visible:outline-none">
               <StatsPlaceholderTab
