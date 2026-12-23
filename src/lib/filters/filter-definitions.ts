@@ -66,7 +66,7 @@ export const DUE_OPTIONS: FilterOption[] = [
 
 export const HINT_OPTIONS: FilterOption[] = [
   { value: '', label: 'All attempts' },
-  { value: 'clean', label: 'Clean' },
+  { value: 'clean', label: 'Unassisted' },
   { value: 'hint', label: 'Hint used' },
 ];
 
@@ -297,6 +297,16 @@ export const STATS_ALGORITHM_ATTEMPT_FILTERS = pickFilters([
   'stats_method',
   'stats_pieceType',
   'stats_hint',
+]);
+
+export const STATS_ALGORITHM_LOG_FILTERS = pickFilters([
+  'stats_target',
+  'stats_algorithm',
+  'stats_method',
+  'stats_pieceType',
+  'stats_verification',
+  'stats_hint',
+  'stats_session',
 ]);
 
 export const STATS_TIMER_SESSION_FILTERS = pickFilters(['stats_session']);

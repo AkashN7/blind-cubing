@@ -3,7 +3,9 @@ import type {
   AlgorithmAttemptOutcomeType,
   AlgorithmStatus,
   BldMethod,
+  Penalty,
   PieceType,
+  Session,
   Solve,
 } from "@/db/database";
 import { tokenizeAlgorithmNotation } from "@/lib/algorithms/algorithm-notation";
@@ -137,8 +139,23 @@ const VERIFICATION_LABELS: Record<AlgorithmVerificationState, string> = {
   valid: "Verified",
   invalid: "Invalid",
   unverified: "Unverified",
-  unsupported: "Not supported",
+  unsupported: "Unsupported",
 };
+
+export function getAlgorithmVerificationLabel(
+  state: AlgorithmVerificationState,
+): string {
+  return VERIFICATION_LABELS[state];
+}
+
+export function getAlgorithmAttemptOutcomeLabel(
+  attempt: Pick<Solve, "hintUsed" | "outcome">,
+): string {
+  if (attempt.outcome === "success") return "Success";
+  if (attempt.outcome === "fail") return "Fail";
+  if (attempt.outcome === "revealed") return "Revealed";
+  return attempt.hintUsed ? "Revealed" : "Unassisted (legacy)";
+}
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -711,6 +728,7 @@ export interface AlgorithmAttemptSummaryV2 {
   hintedMedianMs: number | null;
   unassistedP90Ms: number | null;
   unassistedCv: number | null;
+  unassistedBestMs: number | null;
 }
 
 function filterAttemptsForVerifiedOnly(
@@ -764,6 +782,8 @@ export function summarizeAlgorithmAttemptsV2(
     hintedMedianMs: median(hintedValid),
     unassistedP90Ms: guardedP90(unassistedValid),
     unassistedCv: coefficientOfVariation(unassistedValid),
+    unassistedBestMs:
+      unassistedValid.length > 0 ? Math.min(...unassistedValid) : null,
   };
 }
 
@@ -1286,4 +1306,178 @@ export function buildAlgorithmRetentionByInterval(
     totalCount: relevant.length,
     buckets,
   };
+}
+
+export interface AlgorithmLapseAdherence {
+  totalCount: number;
+  outcomeCapturedCount: number;
+  intervalCapturedCount: number;
+  lapseOpportunities: number;
+  lapses: number;
+  lapseRate: number | null;
+  recoveryOpportunities: number;
+  recoveries: number;
+  recoveryRate: number | null;
+}
+
+function isAlgorithmLapseOutcome(
+  outcome: AlgorithmAttemptOutcomeType | undefined,
+): boolean {
+  return outcome === "fail" || outcome === "revealed";
+}
+
+export function analyzeAlgorithmLapsesAndAdherence(
+  attempts: readonly Solve[],
+): AlgorithmLapseAdherence {
+  const relevant = attempts.filter(isAlgorithmAttempt);
+  const outcomeCaptured = relevant.filter(
+    (attempt) => attempt.outcome !== undefined,
+  );
+  const intervalCaptured = outcomeCaptured.filter(
+    (attempt) =>
+      attempt.intervalBefore !== undefined &&
+      Number.isFinite(attempt.intervalBefore),
+  );
+  const lapseCandidates = intervalCaptured.filter(
+    (attempt) => (attempt.intervalBefore as number) >= 1,
+  );
+  const lapses = lapseCandidates.filter((attempt) =>
+    isAlgorithmLapseOutcome(attempt.outcome),
+  ).length;
+
+  const byAlgorithm = new Map<string, Solve[]>();
+  for (const attempt of outcomeCaptured) {
+    if (!attempt.algorithmId) continue;
+    const group = byAlgorithm.get(attempt.algorithmId) ?? [];
+    group.push(attempt);
+    byAlgorithm.set(attempt.algorithmId, group);
+  }
+
+  let recoveryOpportunities = 0;
+  let recoveries = 0;
+  for (const group of byAlgorithm.values()) {
+    const chronological = [...group].sort(
+      (left, right) =>
+        left.timestamp - right.timestamp || (left.id ?? 0) - (right.id ?? 0),
+    );
+    for (let index = 0; index < chronological.length - 1; index += 1) {
+      if (!isAlgorithmLapseOutcome(chronological[index].outcome)) continue;
+      recoveryOpportunities += 1;
+      if (chronological[index + 1].outcome === "success") recoveries += 1;
+    }
+  }
+
+  return {
+    totalCount: relevant.length,
+    outcomeCapturedCount: outcomeCaptured.length,
+    intervalCapturedCount: intervalCaptured.length,
+    lapseOpportunities: lapseCandidates.length,
+    lapses,
+    lapseRate:
+      lapseCandidates.length > 0 ? lapses / lapseCandidates.length : null,
+    recoveryOpportunities,
+    recoveries,
+    recoveryRate:
+      recoveryOpportunities > 0
+        ? recoveries / recoveryOpportunities
+        : null,
+  };
+}
+
+export type AlgorithmLogSource = "snapshot" | "current" | "deleted";
+
+export interface AlgorithmLogRow {
+  id?: number;
+  solve: Solve;
+  timestamp: number;
+  algorithmId: string | null;
+  algorithm: Algorithm | null;
+  target: string;
+  algorithmText: string;
+  algorithmSource: AlgorithmLogSource;
+  algorithmSnapshot: string | null;
+  verification: AlgorithmVerificationState | null;
+  verificationLabel: string;
+  outcome: AlgorithmAttemptOutcomeType | null;
+  outcomeLabel: string;
+  hintUsed: boolean;
+  dnf: boolean;
+  penalty: Penalty;
+  durationMs: number | null;
+  intervalBefore: number | null;
+  sessionId: string | null;
+  sessionName: string;
+}
+
+export function buildAlgorithmLogRows(
+  attempts: readonly Solve[],
+  algorithms: readonly Algorithm[],
+  sessions: readonly Session[] = [],
+): AlgorithmLogRow[] {
+  const algorithmById = new Map(
+    algorithms.map((algorithm) => [algorithm.id, algorithm]),
+  );
+  const sessionById = new Map(
+    sessions.map((session) => [session.id, session]),
+  );
+
+  return attempts
+    .filter(isAlgorithmAttempt)
+    .sort(
+      (left, right) =>
+        right.timestamp - left.timestamp || (right.id ?? 0) - (left.id ?? 0),
+    )
+    .map((attempt) => {
+      const algorithm = attempt.algorithmId
+        ? algorithmById.get(attempt.algorithmId) ?? null
+        : null;
+      const snapshot = attempt.algorithmSnapshot?.trim() || null;
+      const algorithmText = snapshot ?? algorithm?.algorithm ?? "Deleted";
+      const algorithmSource: AlgorithmLogSource = snapshot
+        ? "snapshot"
+        : algorithm
+          ? "current"
+          : "deleted";
+      const verification = algorithm
+        ? getAlgorithmVerificationState(algorithm)
+        : null;
+      const hinted =
+        Boolean(attempt.hintUsed) || attempt.outcome === "revealed";
+      const hasTimedDuration =
+        Number.isFinite(attempt.totalTimeMs) && attempt.totalTimeMs > 0;
+      const durationMs =
+        hinted && !hasTimedDuration
+          ? null
+          : applyPenaltyToTime(attempt.totalTimeMs, attempt.penalty);
+
+      return {
+        id: attempt.id,
+        solve: attempt,
+        timestamp: attempt.timestamp,
+        algorithmId: attempt.algorithmId ?? null,
+        algorithm,
+        target: algorithm?.target ?? attempt.algorithmId ?? "Deleted",
+        algorithmText,
+        algorithmSource,
+        algorithmSnapshot: snapshot,
+        verification,
+        verificationLabel: verification
+          ? getAlgorithmVerificationLabel(verification)
+          : "Deleted",
+        outcome: attempt.outcome ?? null,
+        outcomeLabel: getAlgorithmAttemptOutcomeLabel(attempt),
+        hintUsed: Boolean(attempt.hintUsed),
+        dnf: attempt.penalty === "DNF",
+        penalty: attempt.penalty,
+        durationMs,
+        intervalBefore:
+          attempt.intervalBefore !== undefined &&
+          Number.isFinite(attempt.intervalBefore)
+            ? attempt.intervalBefore
+            : null,
+        sessionId: attempt.sessionId ?? null,
+        sessionName:
+          sessionById.get(attempt.sessionId)?.name ?? attempt.sessionId,
+      } satisfies AlgorithmLogRow;
+    });
 }

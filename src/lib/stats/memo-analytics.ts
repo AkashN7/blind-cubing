@@ -33,6 +33,7 @@ import {
   previousTimeWindow,
   type StatsRange,
   type TimeBucketUnit,
+  type TimeWindow,
 } from "./time-range";
 
 export type MemoPairKind = "edge" | "corner" | "both" | "other";
@@ -167,6 +168,10 @@ const MEMO_STATUS_WEIGHT: Record<ReviewStatus, number> = {
 
 const FAST_ACCURATE_THRESHOLD = 0.8;
 
+function isCorrectMemoReview(event: MemoReviewEvent): boolean {
+  return event.source !== "reveal" && event.correct;
+}
+
 function progressEntries(
   pairs: readonly MemoPair[],
   mode?: MemoTrainingMode,
@@ -197,7 +202,7 @@ function modeEvents(
 function pairAttempts(
   events: readonly MemoReviewEvent[],
 ): { correct: number; incorrect: number; total: number; accuracy: number | null } {
-  const correct = events.filter((event) => event.correct).length;
+  const correct = events.filter((event) => isCorrectMemoReview(event)).length;
   const total = events.length;
   return {
     correct,
@@ -284,7 +289,7 @@ export function buildMemoStatusBreakdown(
 function summarizeReviewPeriod(
   events: readonly MemoReviewEvent[],
 ): MemoReviewPeriodSummary {
-  const correct = events.filter((event) => event.correct).length;
+  const correct = events.filter((event) => isCorrectMemoReview(event)).length;
   return {
     total: events.length,
     correct,
@@ -341,7 +346,7 @@ export function buildMemoActivity(
     const point = points.get(key);
     if (!point) continue;
     point.total += 1;
-    if (event.correct) {
+    if (isCorrectMemoReview(event)) {
       point.correct += 1;
     } else {
       point.incorrect += 1;
@@ -380,6 +385,7 @@ export function buildMemoDueForecast(
   now = Date.now(),
   days = 14,
   events?: readonly MemoReviewEvent[],
+  includePreReset = false,
 ): MemoDueForecast {
   const scheduled = progressEntries(pairs, mode).filter(
     (entry) =>
@@ -437,7 +443,7 @@ export function buildMemoDueForecast(
     events ?? [],
     pairs,
     mode,
-    false,
+    includePreReset,
   ).filter(
     (event) => event.timestamp >= now - 14 * DAY_MS && event.timestamp <= now,
   );
@@ -665,7 +671,7 @@ function computeMemoLeechScore(
 ): number {
   let score = 0;
   for (const event of events) {
-    if (event.correct) continue;
+    if (isCorrectMemoReview(event)) continue;
     const ageDays = Math.max(0, (now - event.timestamp) / DAY_MS);
     const decay = 0.5 ** (ageDays / MEMO_LEECH_HALF_LIFE_DAYS);
     score += event.source === "reveal" ? decay * 1.5 : decay;
@@ -711,12 +717,12 @@ export interface MemoTrueVsAssistedRetention {
 
 export function summarizeTrueVsAssistedRetention(
   events: readonly MemoReviewEvent[],
-  mode: MemoTrainingMode,
+  mode?: MemoTrainingMode,
 ): MemoTrueVsAssistedRetention {
   const filtered = modeEvents(events, mode);
   const typed = filtered.filter((event) => event.source === "typed");
-  const typedCorrect = typed.filter((event) => event.correct).length;
-  const allCorrect = filtered.filter((event) => event.correct).length;
+  const typedCorrect = typed.filter((event) => isCorrectMemoReview(event)).length;
+  const allCorrect = filtered.filter((event) => isCorrectMemoReview(event)).length;
   const revealCount = filtered.length - typed.length;
 
   return {
@@ -728,6 +734,81 @@ export function summarizeTrueVsAssistedRetention(
     allReviewAccuracy: accuracy(allCorrect, filtered.length),
     revealCount,
     revealRate: accuracy(revealCount, filtered.length),
+  };
+}
+
+export interface MemoRetentionTrendPoint {
+  key: string;
+  label: string;
+  typedAttempts: number;
+  typedCorrect: number;
+  typedAccuracy: number | null;
+  allAttempts: number;
+  allCorrect: number;
+  allAccuracy: number | null;
+  revealCount: number;
+  revealRate: number | null;
+}
+
+export interface MemoRetentionTrend {
+  unit: TimeBucketUnit;
+  points: MemoRetentionTrendPoint[];
+  summary: MemoTrueVsAssistedRetention;
+}
+
+export function buildMemoRetentionTrend(
+  events: readonly MemoReviewEvent[],
+  range: StatsRange | TimeWindow,
+  now = Date.now(),
+  mode?: MemoTrainingMode,
+): MemoRetentionTrend {
+  const filtered = filterByRange(modeEvents(events, mode), range, now);
+  const { unit, buckets } = buildTimeBuckets(
+    range,
+    filtered.map((event) => event.timestamp),
+    now,
+  );
+  const points = new Map<string, MemoRetentionTrendPoint>(
+    buckets.map((bucket) => [
+      bucket.key,
+      {
+        key: bucket.key,
+        label: bucket.label,
+        typedAttempts: 0,
+        typedCorrect: 0,
+        typedAccuracy: null,
+        allAttempts: 0,
+        allCorrect: 0,
+        allAccuracy: null,
+        revealCount: 0,
+        revealRate: null,
+      },
+    ]),
+  );
+
+  for (const event of filtered) {
+    const key = getTimeBucketKey(event.timestamp, unit);
+    const point = points.get(key);
+    if (!point) continue;
+    point.allAttempts += 1;
+    if (isCorrectMemoReview(event)) point.allCorrect += 1;
+    if (event.source === "typed") {
+      point.typedAttempts += 1;
+      if (isCorrectMemoReview(event)) point.typedCorrect += 1;
+    } else {
+      point.revealCount += 1;
+    }
+  }
+
+  return {
+    unit,
+    points: Array.from(points.values()).map((point) => ({
+      ...point,
+      typedAccuracy: accuracy(point.typedCorrect, point.typedAttempts),
+      allAccuracy: accuracy(point.allCorrect, point.allAttempts),
+      revealRate: accuracy(point.revealCount, point.allAttempts),
+    })),
+    summary: summarizeTrueVsAssistedRetention(filtered),
   };
 }
 
@@ -765,11 +846,12 @@ export function buildMemoPairMatrix(
   events: readonly MemoReviewEvent[],
   mode: MemoTrainingMode,
   now = Date.now(),
+  includePreReset = false,
 ): MemoPairMatrix {
   const pairIds = new Set(pairs.map((pair) => pair.id));
   const progressMap = progressByPair(pairs, mode);
   const byPair = groupEventsByPair(
-    filterMemoEventsByResetEpoch(events, pairs, mode, false),
+    filterMemoEventsByResetEpoch(events, pairs, mode, includePreReset),
   );
 
   const cells: MemoPairMatrixCell[][] = SPEFFZ_LETTERS.map((first) =>
@@ -777,8 +859,8 @@ export function buildMemoPairMatrix(
       const pairId = `${first}${second}`;
       const pairEvents = byPair.get(pairId) ?? [];
       const typed = pairEvents.filter((event) => event.source === "typed");
-      const typedCorrect = typed.filter((event) => event.correct).length;
-      const allCorrect = pairEvents.filter((event) => event.correct).length;
+      const typedCorrect = typed.filter((event) => isCorrectMemoReview(event)).length;
+      const allCorrect = pairEvents.filter((event) => isCorrectMemoReview(event)).length;
       const progress = progressMap.get(pairId);
 
       return {
@@ -811,8 +893,8 @@ export function buildMemoPairMatrix(
         (pairId) => byPair.get(pairId) ?? [],
       );
       const typed = letterEvents.filter((event) => event.source === "typed");
-      const correct = letterEvents.filter((event) => event.correct).length;
-      const typedCorrect = typed.filter((event) => event.correct).length;
+      const correct = letterEvents.filter((event) => isCorrectMemoReview(event)).length;
+      const typedCorrect = typed.filter((event) => isCorrectMemoReview(event)).length;
       const dueNow = letterPairIds.filter((pairId) => {
         const progress = progressMap.get(pairId);
         return (
@@ -860,8 +942,8 @@ function summarizeDirection(
   events: readonly MemoReviewEvent[],
 ): MemoDirectionStats {
   const typed = events.filter((event) => event.source === "typed");
-  const correct = events.filter((event) => event.correct).length;
-  const typedCorrect = typed.filter((event) => event.correct).length;
+  const correct = events.filter((event) => isCorrectMemoReview(event)).length;
+  const typedCorrect = typed.filter((event) => isCorrectMemoReview(event)).length;
 
   return {
     attempts: events.length,
@@ -876,13 +958,24 @@ export function buildMemoDirectionAsymmetry(
   pairs: readonly MemoPair[],
   events: readonly MemoReviewEvent[],
   minAttempts = MIN_PAIR_ATTEMPTS_DEFAULT,
+  includePreReset = false,
 ): MemoDirectionAsymmetryRow[] {
   const pairMap = new Map(pairs.map((pair) => [pair.id, pair]));
   const pairToWord = groupEventsByPair(
-    filterMemoEventsByResetEpoch(events, pairs, "pair-to-word", false),
+    filterMemoEventsByResetEpoch(
+      events,
+      pairs,
+      "pair-to-word",
+      includePreReset,
+    ),
   );
   const wordToPair = groupEventsByPair(
-    filterMemoEventsByResetEpoch(events, pairs, "word-to-pair", false),
+    filterMemoEventsByResetEpoch(
+      events,
+      pairs,
+      "word-to-pair",
+      includePreReset,
+    ),
   );
   const pairIds = new Set([...pairToWord.keys(), ...wordToPair.keys()]);
   const rows: MemoDirectionAsymmetryRow[] = [];
@@ -928,6 +1021,8 @@ export interface MemoWeakPairRow {
   typedAttempts: number;
   typedAccuracy: number | null;
   allAccuracy: number | null;
+  medianElapsedMs: number | null;
+  dueNow: boolean;
   overdueDays: number;
   status: ReviewStatus;
   leechScore: number;
@@ -961,8 +1056,12 @@ export function rankWeakMemoPairs(
     const pairEvents = byPair.get(pair.id) ?? [];
     if (pairEvents.length < minAttempts) continue;
     const typed = pairEvents.filter((event) => event.source === "typed");
-    const correct = pairEvents.filter((event) => event.correct).length;
-    const typedCorrect = typed.filter((event) => event.correct).length;
+    const correct = pairEvents.filter((event) => isCorrectMemoReview(event)).length;
+    const typedCorrect = typed.filter((event) => isCorrectMemoReview(event)).length;
+    const dueNow =
+      progress.nextReviewAt !== undefined &&
+      Number.isFinite(progress.nextReviewAt) &&
+      progress.nextReviewAt <= now;
 
     rows.push({
       pair,
@@ -970,12 +1069,9 @@ export function rankWeakMemoPairs(
       typedAttempts: typed.length,
       typedAccuracy: accuracy(typedCorrect, typed.length),
       allAccuracy: accuracy(correct, pairEvents.length),
-      overdueDays:
-        progress.nextReviewAt !== undefined &&
-        Number.isFinite(progress.nextReviewAt) &&
-        progress.nextReviewAt <= now
-          ? (now - progress.nextReviewAt) / DAY_MS
-          : 0,
+      medianElapsedMs: median(elapsedValues(typed)),
+      dueNow,
+      overdueDays: dueNow ? (now - (progress.nextReviewAt as number)) / DAY_MS : 0,
       status: progress.status,
       leechScore: computeMemoLeechScore(pairEvents, progress, now),
     });
@@ -1043,8 +1139,8 @@ export function findMostImprovedPairs(
     );
     if (recent.length < minAttempts || prior.length < minAttempts) continue;
 
-    const recentCorrect = recent.filter((event) => event.correct).length;
-    const priorCorrect = prior.filter((event) => event.correct).length;
+    const recentCorrect = recent.filter((event) => isCorrectMemoReview(event)).length;
+    const priorCorrect = prior.filter((event) => isCorrectMemoReview(event)).length;
     const recentAccuracy = accuracy(recentCorrect, recent.length);
     const priorAccuracy = accuracy(priorCorrect, prior.length);
     const accuracyGainPoints =
@@ -1147,7 +1243,7 @@ export function buildRetentionByInterval(
     const bucketEvents = captured.filter((event) =>
       definition.matches(event.intervalBefore as number),
     );
-    const correct = bucketEvents.filter((event) => event.correct).length;
+    const correct = bucketEvents.filter((event) => isCorrectMemoReview(event)).length;
     const sufficient = bucketEvents.length >= MIN_RETENTION_BUCKET_N;
 
     return {
@@ -1203,7 +1299,7 @@ export function summarizeMemoLatencyAndEfficiency(
   const times = elapsedValues(captured);
   const medianElapsedMs = median(times);
   const totalElapsedMs = times.reduce((sum, value) => sum + value, 0);
-  const correct = captured.filter((event) => event.correct).length;
+  const correct = captured.filter((event) => isCorrectMemoReview(event)).length;
   const quadrants: Record<MemoLatencyQuadrant, number> = {
     "fast-accurate": 0,
     "slow-accurate": 0,
@@ -1215,7 +1311,7 @@ export function summarizeMemoLatencyAndEfficiency(
   for (const [pairId, pairEvents] of groupEventsByPair(captured)) {
     const pairTimes = elapsedValues(pairEvents);
     const pairMedian = median(pairTimes);
-    const pairCorrect = pairEvents.filter((event) => event.correct).length;
+    const pairCorrect = pairEvents.filter((event) => isCorrectMemoReview(event)).length;
     const pairAccuracy = accuracy(pairCorrect, pairEvents.length);
     const fast =
       pairMedian !== null &&
@@ -1283,7 +1379,9 @@ export function analyzeMemoLapsesAndAdherence(
   const lapseCandidates = withInterval.filter(
     (event) => (event.intervalBefore as number) >= 1,
   );
-  const lapses = lapseCandidates.filter((event) => !event.correct).length;
+  const lapses = lapseCandidates.filter(
+    (event) => !isCorrectMemoReview(event),
+  ).length;
   const scheduled = filtered.filter(
     (event) =>
       isFiniteNumber(event.intervalBefore) &&
@@ -1303,9 +1401,9 @@ export function analyzeMemoLapsesAndAdherence(
   let recoveries = 0;
   for (const pairEvents of groupEventsByPair(filtered).values()) {
     for (let index = 0; index < pairEvents.length - 1; index += 1) {
-      if (pairEvents[index].correct) continue;
+      if (isCorrectMemoReview(pairEvents[index])) continue;
       recoveryOpportunities += 1;
-      if (pairEvents[index + 1].correct) recoveries += 1;
+      if (isCorrectMemoReview(pairEvents[index + 1])) recoveries += 1;
     }
   }
 
@@ -1335,6 +1433,7 @@ export interface MemoFatigueBucket {
   medianElapsedMs: number | null;
   capturedCount: number;
   sufficient: boolean;
+  required: number;
 }
 
 export interface MemoSittingFatigue {
@@ -1352,7 +1451,7 @@ function buildFatigueBucket(
   required: number,
 ): MemoFatigueBucket {
   const captured = events.filter((event) => isFiniteNumber(event.elapsedMs));
-  const correct = events.filter((event) => event.correct).length;
+  const correct = events.filter((event) => isCorrectMemoReview(event)).length;
 
   return {
     key,
@@ -1363,6 +1462,7 @@ function buildFatigueBucket(
     medianElapsedMs: median(elapsedValues(captured)),
     capturedCount: captured.length,
     sufficient: events.length >= required,
+    required,
   };
 }
 
@@ -1488,7 +1588,7 @@ export function buildMemoReviewRows(
         wordSnapshot: event.wordSnapshot ?? null,
         answer: event.answer ?? null,
         mode: memoReviewMode(event),
-        correct: event.correct,
+        correct: isCorrectMemoReview(event),
         source: event.source,
         elapsedMs: event.elapsedMs ?? null,
         intervalBefore: event.intervalBefore ?? null,

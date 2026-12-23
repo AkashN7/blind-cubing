@@ -110,7 +110,9 @@ export function StatsPage() {
           subsets={data?.subsets}
         />
 
-        {data !== undefined && <DataHealthBanner issues={data.dataHealth} />}
+        {data !== undefined && filters.tab !== "overview" && (
+          <DataHealthBanner issues={data.dataHealth} />
+        )}
 
         {data === undefined ? (
           <Card>
@@ -131,13 +133,31 @@ export function StatsPage() {
               />
             </TabsContent>
             <TabsContent value="solves" className="mt-0 focus-visible:outline-none">
-              <TimerTab data={data} range={filters.range} now={now} />
+              <TimerTab
+                data={data}
+                range={filters.range}
+                now={now}
+                filters={filters}
+                onUpdateFilters={updateFilters}
+              />
             </TabsContent>
             <TabsContent value="memo" className="mt-0 focus-visible:outline-none">
-              <MemoTab data={data} range={filters.range} now={now} />
+              <MemoTab
+                data={data}
+                range={filters.range}
+                now={now}
+                filters={filters}
+                onUpdateFilters={updateFilters}
+              />
             </TabsContent>
             <TabsContent value="algorithms" className="mt-0 focus-visible:outline-none">
-              <AlgorithmsTab data={data} range={filters.range} now={now} />
+              <AlgorithmsTab
+                data={data}
+                range={filters.range}
+                now={now}
+                filters={filters}
+                onUpdateFilters={updateFilters}
+              />
             </TabsContent>
             <TabsContent value="scramble" className="mt-0 focus-visible:outline-none">
               <StatsPlaceholderTab
