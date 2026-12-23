@@ -701,4 +701,277 @@ describe("StatsPage", () => {
     renderStatsPage();
     expect(screen.getByText("Loading statistics...")).toBeTruthy();
   });
+
+  it("toggles Compare mode, restores from URL, and renders baseline deltas and nA vs nB across all four core tabs", async () => {
+    const user = userEvent.setup();
+    const dayMs = 24 * 60 * 60 * 1000;
+    const compareTimerSolves: Solve[] = [
+      {
+        id: 101,
+        sessionId: session.id,
+        trainerType: "timer",
+        timestamp: now - 5 * dayMs,
+        totalTimeMs: 18_000,
+        memoTimeMs: 7_000,
+        execTimeMs: 11_000,
+        penalty: "none",
+        timerMode: "multi",
+      },
+      {
+        id: 102,
+        sessionId: session.id,
+        trainerType: "timer",
+        timestamp: now - 6 * dayMs,
+        totalTimeMs: 20_000,
+        memoTimeMs: 8_000,
+        execTimeMs: 12_000,
+        penalty: "none",
+        timerMode: "multi",
+      },
+      {
+        id: 103,
+        sessionId: session.id,
+        trainerType: "timer",
+        timestamp: now - 40 * dayMs,
+        totalTimeMs: 26_000,
+        memoTimeMs: 11_000,
+        execTimeMs: 15_000,
+        penalty: "none",
+        timerMode: "multi",
+      },
+    ];
+    const compareMemoReviews: MemoReviewEvent[] = [
+      {
+        id: 201,
+        pairId: "AB",
+        mode: "pair-to-word",
+        timestamp: now - 3 * dayMs,
+        correct: true,
+        source: "typed",
+        elapsedMs: 1_200,
+      },
+      {
+        id: 202,
+        pairId: "AB",
+        mode: "pair-to-word",
+        timestamp: now - 40 * dayMs,
+        correct: false,
+        source: "typed",
+        elapsedMs: 2_400,
+      },
+    ];
+    const compareAlgAttempts: Solve[] = [
+      {
+        id: 301,
+        sessionId: algorithmSession.id,
+        trainerType: "algorithm",
+        algorithmId: algorithm.id,
+        timestamp: now - 2 * dayMs,
+        totalTimeMs: 4_000,
+        penalty: "none",
+        hintUsed: false,
+        outcome: "success",
+      },
+      {
+        id: 302,
+        sessionId: algorithmSession.id,
+        trainerType: "algorithm",
+        algorithmId: algorithm.id,
+        timestamp: now - 40 * dayMs,
+        totalTimeMs: 7_000,
+        penalty: "none",
+        hintUsed: true,
+        outcome: "revealed",
+      },
+    ];
+
+    useStatsDataMock.mockReturnValue({
+      ...populatedQueryData,
+      timerSolves: compareTimerSolves,
+      memoReviews: compareMemoReviews,
+      algorithmAttempts: compareAlgAttempts,
+    } satisfies StatsQueryData);
+
+    renderStatsPage("/stats?range=30d");
+
+    const compareButton = screen.getByRole("button", { name: "Compare" });
+    expect(compareButton.getAttribute("aria-pressed")).toBe("false");
+    await user.click(compareButton);
+    expect(compareButton.getAttribute("aria-pressed")).toBe("true");
+    expect(searchParam("compareEnabled")).toBe("1");
+    expect(
+      screen.getByRole("button", { name: /Compare: Previous period/ }),
+    ).toBeTruthy();
+
+    // Overview: baseline values, duration deltas, nA vs nB, live region, and activity Table toggle
+    expect(screen.getAllByText("nA=2 vs nB=1").length).toBeGreaterThan(0);
+    expect(screen.getByText("vs 26.00s")).toBeTruthy();
+    const whatChangedRegion = screen.getByLabelText("What changed insights");
+    expect(whatChangedRegion.getAttribute("aria-live")).toBe("polite");
+
+    const activityCard = screen
+      .getByText("Training activity")
+      .closest("div.rounded-xl") as HTMLElement;
+    await user.click(
+      within(activityCard).getByRole("button", { name: "View as table" }),
+    );
+    expect(
+      within(activityCard).getByRole("columnheader", { name: "Baseline total" }),
+    ).toBeTruthy();
+
+    // Solves: Progression compare + Table toggle
+    await user.click(screen.getByRole("tab", { name: "Solves" }));
+    expect(screen.getAllByText("nA=2 vs nB=1").length).toBeGreaterThan(0);
+    await user.click(screen.getByRole("tab", { name: "Progression" }));
+    expect(screen.getAllByText("vs 26.00s").length).toBeGreaterThan(0);
+    const progressionCard = screen
+      .getByText("Solve progression")
+      .closest("div.rounded-xl") as HTMLElement;
+    await user.click(
+      within(progressionCard).getByRole("button", { name: "View as table" }),
+    );
+    expect(
+      within(progressionCard).getByRole("columnheader", {
+        name: "Baseline median",
+      }),
+    ).toBeTruthy();
+
+    // Memo: Load compare strip + Retention compare & Table toggle
+    await user.click(screen.getByRole("tab", { name: "Memo" }));
+    expect(screen.getByText("Reviews in period")).toBeTruthy();
+    expect(screen.getAllByText("nA=1 vs nB=1").length).toBeGreaterThan(0);
+    await user.click(screen.getByRole("tab", { name: "Retention" }));
+    expect(screen.getAllByText("+100.0 pp").length).toBeGreaterThan(0);
+    const retentionTrendCard = screen
+      .getByText("True vs assisted retention")
+      .closest("div.rounded-xl") as HTMLElement;
+    await user.click(
+      within(retentionTrendCard).getByRole("button", { name: "View as table" }),
+    );
+    expect(
+      within(retentionTrendCard).getByRole("columnheader", {
+        name: "Baseline typed accuracy",
+      }),
+    ).toBeTruthy();
+
+    // Algorithms: Coverage compare strip + Performance compare & Table toggles
+    await user.click(screen.getByRole("tab", { name: "Algorithms" }));
+    expect(screen.getByText("Attempts in period")).toBeTruthy();
+    expect(screen.getAllByText("-100.0 pp").length).toBeGreaterThan(0);
+    await user.click(screen.getByRole("tab", { name: "Performance" }));
+    expect(screen.getAllByText("4.00s").length).toBeGreaterThan(0);
+    const speedCard = screen
+      .getByText("Speed distribution")
+      .closest("div.rounded-xl") as HTMLElement;
+    await user.click(
+      within(speedCard).getByRole("button", { name: "View as table" }),
+    );
+    expect(
+      within(speedCard).getByRole("columnheader", { name: "Range" }),
+    ).toBeTruthy();
+    const moveCard = screen
+      .getByText("Move count vs time per move")
+      .closest("div.rounded-xl") as HTMLElement;
+    await user.click(
+      within(moveCard).getByRole("button", { name: "View as table" }),
+    );
+    expect(
+      within(moveCard).getByRole("columnheader", { name: "Time / move" }),
+    ).toBeTruthy();
+
+    // Removing the Compare chip turns Compare off and updates URL
+    await user.click(
+      screen.getByRole("button", { name: "Remove Compare filter" }),
+    );
+    expect(searchParam("compareEnabled")).toBeNull();
+    expect(compareButton.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("supports collection-vs-collection compare in Solves and cross-tab filter chip removal", async () => {
+    const user = userEvent.setup();
+    const secondSession: Session = {
+      id: "session-2",
+      name: "Evening session",
+      trainerType: "timer",
+      createdAt: now - 5 * 24 * 60 * 60 * 1000,
+      lastUsedAt: now,
+    };
+    const primarySolves: Solve[] = [
+      {
+        id: 401,
+        sessionId: session.id,
+        trainerType: "timer",
+        timestamp: now - 2_000,
+        totalTimeMs: 16_000,
+        penalty: "none",
+        timerMode: "single",
+      },
+      {
+        id: 402,
+        sessionId: session.id,
+        trainerType: "timer",
+        timestamp: now - 1_000,
+        totalTimeMs: 18_000,
+        penalty: "none",
+        timerMode: "single",
+      },
+    ];
+    const compareCollectionSolves: Solve[] = [
+      {
+        id: 501,
+        sessionId: secondSession.id,
+        trainerType: "timer",
+        timestamp: now - 3_000,
+        totalTimeMs: 24_000,
+        penalty: "none",
+        timerMode: "single",
+      },
+    ];
+
+    useStatsDataMock.mockReturnValue({
+      ...populatedQueryData,
+      sessions: [session, secondSession, algorithmSession],
+      timerSolves: primarySolves,
+      compareSessionTimerSolves: compareCollectionSolves,
+    } satisfies StatsQueryData);
+
+    renderStatsPage(
+      "/stats?tab=solves&subTab=progression&range=30d&sessionId=session-1&compareEnabled=1&compareSessionId=session-2",
+    );
+
+    expect(
+      screen.getByRole("button", { name: /Collection: Practice session/ }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: /Compare: Collection: Evening session/ }),
+    ).toBeTruthy();
+    expect(screen.getByText("17.00s")).toBeTruthy();
+    expect(screen.getAllByText("vs 24.00s").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("nA=2 vs nB=1").length).toBeGreaterThan(0);
+
+    await user.click(screen.getByRole("tab", { name: "Collections" }));
+    const comparisonTable = screen.getByRole("table", {
+      name: "Head-to-head collection comparison",
+    });
+    expect(within(comparisonTable).getByText("Practice session")).toBeTruthy();
+    expect(within(comparisonTable).getByText("Evening session")).toBeTruthy();
+
+    // Switch tabs and remove the Range chip from another tab
+    await user.click(screen.getByRole("tab", { name: "Algorithms" }));
+    await user.click(screen.getByRole("tab", { name: "Weak spots" }));
+    const hintScatterCard = screen
+      .getByText("Hint rate vs median time")
+      .closest("div.rounded-xl") as HTMLElement;
+    await user.click(
+      within(hintScatterCard).getByRole("button", { name: "View as table" }),
+    );
+    expect(
+      within(hintScatterCard).getByRole("columnheader", { name: "Hint rate" }),
+    ).toBeTruthy();
+
+    expect(searchParam("range")).toBe("30d");
+    await user.click(screen.getByRole("button", { name: "Remove Range filter" }));
+    expect(searchParam("range")).toBeNull();
+    expect(searchParam("tab")).toBe("algorithms");
+  });
 });

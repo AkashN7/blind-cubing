@@ -1,4 +1,5 @@
 import { Activity, Layers3, LoaderCircle } from "lucide-react";
+import { useMemo } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { Card, CardContent } from "@/components/ui/card";
 import {
@@ -13,14 +14,18 @@ import {
   type StatsTab,
 } from "@/lib/stats/global-filters";
 import { useStatsData } from "@/lib/stats/queries";
-import { resolveCompareWindow, resolveTimeWindow } from "@/lib/stats/time-range";
+import {
+  filterByWindow,
+  resolveCompareWindow,
+  resolveTimeWindow,
+} from "@/lib/stats/time-range";
 import { AlgorithmsTab } from "./AlgorithmsTab";
 import { MemoTab } from "./MemoTab";
 import { OverviewTab } from "./OverviewTab";
 import { StatsHeader } from "./StatsHeader";
 import { DataHealthBanner } from "./StatsUi";
 import { TimerTab } from "./TimerTab";
-import type { StatsData } from "./stats-data";
+import type { StatsCompareData, StatsData } from "./stats-data";
 
 function StatsPlaceholderTab({
   title,
@@ -49,32 +54,136 @@ export function StatsPage() {
   const location = useLocation();
   const filters = parseStatsSearchParams(searchParams);
   const queryData = useStatsData(filters);
-  const now = Date.now();
+  const now = useMemo(
+    () => Date.now(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      queryData,
+      filters.range,
+      filters.customStart,
+      filters.customEnd,
+      filters.compareEnabled,
+      filters.compareMode,
+      filters.compareStart,
+      filters.compareEnd,
+      filters.compareSessionId,
+    ],
+  );
 
-  const primaryWindow = resolveTimeWindow(filters.range, now, {
-    start: filters.customStart,
-    end: filters.customEnd,
-  });
-  const compareWindow = filters.compareEnabled
-    ? resolveCompareWindow(
-        primaryWindow,
-        filters.compareMode,
-        {
-          start: filters.compareStart,
-          end: filters.compareEnd,
-        },
-        now,
-      )
-    : null;
+  const primaryWindow = useMemo(
+    () =>
+      resolveTimeWindow(filters.range, now, {
+        start: filters.customStart,
+        end: filters.customEnd,
+      }),
+    [filters.customEnd, filters.customStart, filters.range, now],
+  );
+  const compareWindow = useMemo(
+    () =>
+      filters.compareEnabled && !filters.compareSessionId
+        ? resolveCompareWindow(
+            primaryWindow,
+            filters.compareMode,
+            {
+              start: filters.compareStart,
+              end: filters.compareEnd,
+            },
+            now,
+          )
+        : null,
+    [
+      filters.compareEnabled,
+      filters.compareEnd,
+      filters.compareMode,
+      filters.compareSessionId,
+      filters.compareStart,
+      now,
+      primaryWindow,
+    ],
+  );
 
-  const data: StatsData | undefined = queryData
-    ? {
-        ...queryData,
-        primaryWindow,
+  const compareData = useMemo<StatsCompareData | null>(() => {
+    if (!queryData || !filters.compareEnabled) return null;
+
+    if (filters.compareSessionId) {
+      const session = queryData.sessions.find(
+        (candidate) => candidate.id === filters.compareSessionId,
+      );
+      const timerSource =
+        queryData.compareSessionTimerSolves ??
+        queryData.timerSolves.filter(
+          (solve) => solve.sessionId === filters.compareSessionId,
+        );
+      const algSource =
+        queryData.compareSessionAlgorithmAttempts ??
+        queryData.algorithmAttempts.filter(
+          (attempt) => attempt.sessionId === filters.compareSessionId,
+        );
+      const memoSource =
+        queryData.compareSessionMemoReviews ??
+        queryData.memoReviews.filter(
+          (review) => review.sessionId === filters.compareSessionId,
+        );
+
+      return {
+        label: session ? `Collection: ${session.name}` : "Collection",
+        window: primaryWindow,
+        sessionId: filters.compareSessionId,
+        timerSolves: primaryWindow
+          ? filterByWindow(timerSource, primaryWindow)
+          : timerSource.filter((solve) => solve.timestamp <= now),
+        algorithmAttempts: primaryWindow
+          ? filterByWindow(algSource, primaryWindow)
+          : algSource.filter((attempt) => attempt.timestamp <= now),
+        memoReviews: primaryWindow
+          ? filterByWindow(memoSource, primaryWindow)
+          : memoSource.filter((review) => review.timestamp <= now),
+        scrambleAttempts: [],
+        cubieAttempts: [],
+      };
+    }
+
+    if (compareWindow === null) return null;
+
+    return {
+      label:
+        filters.compareMode === "custom" ? "Custom range" : "Previous period",
+      window: compareWindow,
+      timerSolves: filterByWindow(queryData.timerSolves, compareWindow),
+      algorithmAttempts: filterByWindow(
+        queryData.algorithmAttempts,
         compareWindow,
-        dataHealth: analyzeDataHealth(queryData, now),
-      }
-    : undefined;
+      ),
+      memoReviews: filterByWindow(queryData.memoReviews, compareWindow),
+      scrambleAttempts: filterByWindow(
+        queryData.scrambleAttempts,
+        compareWindow,
+      ),
+      cubieAttempts: filterByWindow(queryData.cubieAttempts, compareWindow),
+    };
+  }, [
+    compareWindow,
+    filters.compareEnabled,
+    filters.compareMode,
+    filters.compareSessionId,
+    now,
+    primaryWindow,
+    queryData,
+  ]);
+
+  const data = useMemo<StatsData | undefined>(
+    () =>
+      queryData
+        ? {
+            ...queryData,
+            primaryWindow,
+            compareWindow,
+            compareData,
+            dataHealth: analyzeDataHealth(queryData, now),
+          }
+        : undefined,
+    [compareData, compareWindow, now, primaryWindow, queryData],
+  );
 
   const updateFilters = (next: StatsFilterState) => {
     const params = serializeStatsSearchParams(next);
@@ -113,6 +222,19 @@ export function StatsPage() {
         {data !== undefined && filters.tab !== "overview" && (
           <DataHealthBanner issues={data.dataHealth} />
         )}
+
+        {data !== undefined &&
+          filters.compareEnabled &&
+          data.compareData === null && (
+            <div
+              role="status"
+              className="rounded-lg border border-dashed bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
+            >
+              Compare is enabled, but “All time” has no previous period. Choose a
+              bounded range (such as Last 30 days), a Custom compare range, or a
+              Collection to compare against.
+            </div>
+          )}
 
         {data === undefined ? (
           <Card>

@@ -10,7 +10,8 @@ import {
   type TimerMilestoneKind,
 } from "@/lib/stats/timer-analytics";
 import { formatDateShort } from "@/lib/stats/format";
-import { ChartCard, MetricCard } from "../StatsUi";
+import { buildCountCompare, buildDurationCompare } from "../compare-helpers";
+import { Badge, ChartCard, MetricCard } from "../StatsUi";
 import {
   TIMER_PROGRESSION_AVERAGES,
   TimerProgressionChart,
@@ -52,7 +53,11 @@ interface PbSummaryRow {
   gapLabel: string;
 }
 
-export function SolvesProgressionSubtab({ solves }: SolvesSubtabProps) {
+export function SolvesProgressionSubtab({
+  solves,
+  compareSolves,
+  compareLabel,
+}: SolvesSubtabProps) {
   const [visibleAverages, setVisibleAverages] = useState<
     ReadonlySet<TimerProgressionAverage>
   >(() => new Set(DEFAULT_VISIBLE_AVERAGES));
@@ -62,50 +67,82 @@ export function SolvesProgressionSubtab({ solves }: SolvesSubtabProps) {
   const summary = useMemo(() => summarizeTimerMode(solves), [solves]);
   const trend = useMemo(() => calculateTimerTrendPercent(solves), [solves]);
 
+  const compareAttempts = useMemo(
+    () => (compareSolves ? buildTimerAttemptSeries(compareSolves) : null),
+    [compareSolves],
+  );
+  const compareSummary = useMemo(
+    () => (compareSolves ? summarizeTimerMode(compareSolves) : null),
+    [compareSolves],
+  );
+
   const progressTable = useMemo(
     () => ({
       columns: [
         {
           header: "Solve",
-          accessor: (row: TimerAttemptPoint) => `#${row.index}`,
+          accessor: (row: TimerAttemptPoint & { baselineMedianMs?: number | null }) =>
+            `#${row.index}`,
         },
         {
           header: "Date",
-          accessor: (row: TimerAttemptPoint) => formatDateShort(row.timestamp),
+          accessor: (row: TimerAttemptPoint & { baselineMedianMs?: number | null }) =>
+            formatDateShort(row.timestamp),
         },
         {
           header: "Time",
-          accessor: (row: TimerAttemptPoint) =>
+          accessor: (row: TimerAttemptPoint & { baselineMedianMs?: number | null }) =>
             row.dnf ? "DNF" : formatMs(row.timeMs),
         },
         {
           header: "Rolling median",
-          accessor: (row: TimerAttemptPoint) => formatMs(row.rollingMedianMs),
+          accessor: (row: TimerAttemptPoint & { baselineMedianMs?: number | null }) =>
+            formatMs(row.rollingMedianMs),
         },
+        ...(compareAttempts
+          ? [
+              {
+                header: "Baseline median",
+                accessor: (
+                  row: TimerAttemptPoint & { baselineMedianMs?: number | null },
+                ) => formatMs(row.baselineMedianMs ?? null),
+              },
+            ]
+          : []),
         {
           header: "mo3",
-          accessor: (row: TimerAttemptPoint) => formatMs(row.mo3Ms),
+          accessor: (row: TimerAttemptPoint & { baselineMedianMs?: number | null }) =>
+            formatMs(row.mo3Ms),
         },
         {
           header: "ao5",
-          accessor: (row: TimerAttemptPoint) => formatMs(row.ao5Ms),
+          accessor: (row: TimerAttemptPoint & { baselineMedianMs?: number | null }) =>
+            formatMs(row.ao5Ms),
         },
         {
           header: "ao12",
-          accessor: (row: TimerAttemptPoint) => formatMs(row.ao12Ms),
+          accessor: (row: TimerAttemptPoint & { baselineMedianMs?: number | null }) =>
+            formatMs(row.ao12Ms),
         },
         {
           header: "ao50",
-          accessor: (row: TimerAttemptPoint) => formatMs(row.ao50Ms),
+          accessor: (row: TimerAttemptPoint & { baselineMedianMs?: number | null }) =>
+            formatMs(row.ao50Ms),
         },
         {
           header: "ao100",
-          accessor: (row: TimerAttemptPoint) => formatMs(row.ao100Ms),
+          accessor: (row: TimerAttemptPoint & { baselineMedianMs?: number | null }) =>
+            formatMs(row.ao100Ms),
         },
       ],
-      rows: attempts,
+      rows: compareAttempts
+        ? attempts.map((point, index) => ({
+            ...point,
+            baselineMedianMs: compareAttempts[index]?.rollingMedianMs ?? null,
+          }))
+        : attempts,
     }),
-    [attempts],
+    [attempts, compareAttempts],
   );
 
   const pbSummary = useMemo<PbSummaryRow[]>(() => {
@@ -179,18 +216,51 @@ export function SolvesProgressionSubtab({ solves }: SolvesSubtabProps) {
           value={String(summary.totalCount)}
           sampleCount={summary.totalCount}
           hint={`${summary.count} valid · ${summary.dnfCount} DNF`}
+          compare={
+            compareSummary
+              ? buildCountCompare(
+                  summary.totalCount,
+                  compareSummary.totalCount,
+                  summary.totalCount,
+                  compareSummary.totalCount,
+                  { baselineLabel: compareLabel },
+                )
+              : undefined
+          }
           icon={Activity}
         />
         <MetricCard
           label="Best"
           value={formatMs(summary.bestMs)}
           hint="Fastest valid solve"
+          compare={
+            compareSummary
+              ? buildDurationCompare(
+                  summary.bestMs,
+                  compareSummary.bestMs,
+                  summary.count,
+                  compareSummary.count,
+                  { baselineLabel: compareLabel, lowerIsBetter: true },
+                )
+              : undefined
+          }
           icon={Timer}
         />
         <MetricCard
           label="Median"
           value={formatMs(summary.medianMs)}
           hint="Middle valid solve time"
+          compare={
+            compareSummary
+              ? buildDurationCompare(
+                  summary.medianMs,
+                  compareSummary.medianMs,
+                  summary.count,
+                  compareSummary.count,
+                  { baselineLabel: compareLabel, lowerIsBetter: true },
+                )
+              : undefined
+          }
           icon={Clock3}
         />
         <MetricCard
@@ -207,9 +277,22 @@ export function SolvesProgressionSubtab({ solves }: SolvesSubtabProps) {
 
       <ChartCard
         title="Solve progression"
-        description="Raw solve times with a 12-solve rolling median, p25–p75 band, optional rolling averages, and PB markers. DNFs leave gaps."
-        sampleCount={attempts.length}
-        action={averageToggles}
+        description={
+          compareAttempts
+            ? `Raw solve times with rolling median vs ${compareLabel ?? "Baseline"} (nA=${attempts.length} vs nB=${compareAttempts.length}).`
+            : "Raw solve times with a 12-solve rolling median, p25–p75 band, optional rolling averages, and PB markers. DNFs leave gaps."
+        }
+        sampleCount={compareAttempts ? undefined : attempts.length}
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            {compareAttempts && (
+              <Badge tone="neutral" className="tabular-nums">
+                nA={attempts.length} vs nB={compareAttempts.length}
+              </Badge>
+            )}
+            {averageToggles}
+          </div>
+        }
         tableData={progressTable}
         minSample={{ actual: attempts.length, required: 1 }}
         minSampleHref="/timer"
@@ -217,6 +300,8 @@ export function SolvesProgressionSubtab({ solves }: SolvesSubtabProps) {
         <TimerProgressionChart
           points={attempts}
           visibleAverages={visibleAverages}
+          comparePoints={compareAttempts ?? undefined}
+          compareLabel={compareLabel}
         />
       </ChartCard>
 

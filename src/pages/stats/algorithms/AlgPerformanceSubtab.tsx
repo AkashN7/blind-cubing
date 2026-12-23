@@ -21,7 +21,9 @@ import {
 import { METHOD_LABELS } from "@/lib/algorithms/method-labels";
 import { MIN_RETENTION_BUCKET_N } from "@/lib/stats/sample-size";
 import { filterAlgorithmPerformanceRowsV2 } from "@/lib/stats/stats-filters";
+import { formatDuration } from "@/lib/timer/solve-stats";
 import { cn } from "@/lib/utils";
+import { buildDurationCompare, buildRateCompare } from "../compare-helpers";
 import { StatsDataTable } from "../StatsDataTable";
 import {
   Badge,
@@ -67,6 +69,8 @@ function PerfStat({
 export function AlgPerformanceSubtab({
   algorithms,
   attempts,
+  compareAttempts,
+  compareLabel,
   now,
 }: AlgSubtabProps) {
   const [performanceFilters, setPerformanceFilters] = useState<ActiveFilter[]>(
@@ -77,9 +81,21 @@ export function AlgPerformanceSubtab({
     () => summarizeAlgorithmAttemptsV2(attempts),
     [attempts],
   );
+  const compareSummary = useMemo(
+    () =>
+      compareAttempts ? summarizeAlgorithmAttemptsV2(compareAttempts) : null,
+    [compareAttempts],
+  );
   const lapses = useMemo(
     () => analyzeAlgorithmLapsesAndAdherence(attempts),
     [attempts],
+  );
+  const compareLapses = useMemo(
+    () =>
+      compareAttempts
+        ? analyzeAlgorithmLapsesAndAdherence(compareAttempts)
+        : null,
+    [compareAttempts],
   );
   const interval = useMemo(
     () => buildAlgorithmRetentionByInterval(attempts),
@@ -105,11 +121,15 @@ export function AlgPerformanceSubtab({
   const hasIntervalBuckets = interval.buckets.some(
     (bucket) => bucket.sufficient,
   );
-  const moveScatterRows = performanceRows.filter(
-    (row) =>
-      row.moveCount > 0 &&
-      row.timePerMoveMs !== null &&
-      Number.isFinite(row.timePerMoveMs),
+  const moveScatterRows = useMemo(
+    () =>
+      performanceRows.filter(
+        (row) =>
+          row.moveCount > 0 &&
+          row.timePerMoveMs !== null &&
+          Number.isFinite(row.timePerMoveMs),
+      ),
+    [performanceRows],
   );
   const retentionUncaptured =
     lapses.totalCount > 0 &&
@@ -558,6 +578,17 @@ export function AlgPerformanceSubtab({
           icon={Timer}
           hint="Median duration of unassisted attempts"
           tooltip="Median duration of attempts answered without revealing the hint."
+          compare={
+            compareSummary
+              ? buildDurationCompare(
+                  summary.unassistedMedianMs,
+                  compareSummary.unassistedMedianMs,
+                  summary.unassistedCount,
+                  compareSummary.unassistedCount,
+                  { baselineLabel: compareLabel, lowerIsBetter: true },
+                )
+              : undefined
+          }
         />
         <MetricCard
           label="Unassisted p90"
@@ -566,6 +597,17 @@ export function AlgPerformanceSubtab({
           icon={Gauge}
           hint="90th percentile; requires 20 unassisted times"
           tooltip="90th percentile of unassisted attempt times. Requires at least 20 timed unassisted attempts."
+          compare={
+            compareSummary
+              ? buildDurationCompare(
+                  summary.unassistedP90Ms,
+                  compareSummary.unassistedP90Ms,
+                  summary.unassistedCount,
+                  compareSummary.unassistedCount,
+                  { baselineLabel: compareLabel, lowerIsBetter: true },
+                )
+              : undefined
+          }
         />
         <MetricCard
           label="Unassisted best"
@@ -574,6 +616,17 @@ export function AlgPerformanceSubtab({
           icon={Target}
           hint="Fastest unassisted attempt"
           tooltip="Fastest unassisted attempt time in this range."
+          compare={
+            compareSummary
+              ? buildDurationCompare(
+                  summary.unassistedBestMs,
+                  compareSummary.unassistedBestMs,
+                  summary.unassistedCount,
+                  compareSummary.unassistedCount,
+                  { baselineLabel: compareLabel, lowerIsBetter: true },
+                )
+              : undefined
+          }
         />
         <MetricCard
           label="Unassisted CV"
@@ -582,14 +635,36 @@ export function AlgPerformanceSubtab({
           icon={TrendingUp}
           hint="Standard deviation / mean; lower is steadier"
           tooltip="Coefficient of variation: standard deviation divided by the mean. Lower means more consistent."
+          compare={
+            compareSummary
+              ? buildRateCompare(
+                  summary.unassistedCv,
+                  compareSummary.unassistedCv,
+                  summary.unassistedCount,
+                  compareSummary.unassistedCount,
+                  { baselineLabel: compareLabel, lowerIsBetter: true },
+                )
+              : undefined
+          }
         />
       </div>
 
       <div className="grid gap-4 xl:grid-cols-2">
         <ChartCard
           title="Unassisted vs hinted"
-          description="Attempt counts and timing separated by whether the hint was revealed before answering."
-          sampleCount={summary.total}
+          description={
+            compareSummary
+              ? `Attempt counts and timing vs ${compareLabel ?? "Baseline"} (nA=${formatCount(summary.total)} vs nB=${formatCount(compareSummary.total)}).`
+              : "Attempt counts and timing separated by whether the hint was revealed before answering."
+          }
+          sampleCount={compareSummary ? undefined : summary.total}
+          action={
+            compareSummary ? (
+              <Badge tone="neutral" className="tabular-nums">
+                nA={formatCount(summary.total)} vs nB={formatCount(compareSummary.total)}
+              </Badge>
+            ) : undefined
+          }
         >
           {summary.total === 0 ? (
             <CollectingDataNotice detail="No algorithm attempts match these filters." />
@@ -637,8 +712,20 @@ export function AlgPerformanceSubtab({
 
         <ChartCard
           title="True retention & lapses"
-          description="Captured pass/fail outcomes, learned-interval lapses, and recovery after a lapse. Legacy attempts without outcome capture are excluded."
-          sampleCount={lapses.outcomeCapturedCount}
+          description={
+            compareLapses
+              ? `Captured pass/fail outcomes vs ${compareLabel ?? "Baseline"} (nA=${formatCount(lapses.outcomeCapturedCount)} vs nB=${formatCount(compareLapses.outcomeCapturedCount)}).`
+              : "Captured pass/fail outcomes, learned-interval lapses, and recovery after a lapse. Legacy attempts without outcome capture are excluded."
+          }
+          sampleCount={compareLapses ? undefined : lapses.outcomeCapturedCount}
+          action={
+            compareLapses ? (
+              <Badge tone="neutral" className="tabular-nums">
+                nA={formatCount(lapses.outcomeCapturedCount)} vs nB=
+                {formatCount(compareLapses.outcomeCapturedCount)}
+              </Badge>
+            ) : undefined
+          }
         >
           <div className="space-y-3">
             {lapses.totalCount === 0 ? (
@@ -709,8 +796,32 @@ export function AlgPerformanceSubtab({
       <div className="grid gap-4 xl:grid-cols-2">
         <ChartCard
           title="Speed distribution"
-          description="Attempt duration histogram across all filtered algorithm attempts in this range."
-          sampleCount={attempts.length}
+          description={
+            compareSummary
+              ? `Attempt duration histogram vs ${compareLabel ?? "Baseline"} (nA=${attempts.length} vs nB=${compareSummary.total}).`
+              : "Attempt duration histogram across all filtered algorithm attempts in this range."
+          }
+          sampleCount={compareSummary ? undefined : attempts.length}
+          action={
+            compareSummary ? (
+              <Badge tone="neutral" className="tabular-nums">
+                nA={attempts.length} vs nB={compareSummary.total}
+              </Badge>
+            ) : undefined
+          }
+          tableData={{
+            columns: [
+              {
+                header: "Range",
+                accessor: (bin) =>
+                  bin.lowerMs === bin.upperMs
+                    ? formatDuration(bin.lowerMs)
+                    : `${formatDuration(bin.lowerMs)}–${formatDuration(bin.upperMs)}`,
+              },
+              { header: "Attempts", accessor: (bin) => String(bin.count) },
+            ],
+            rows: distribution,
+          }}
         >
           {distribution.length > 0 ? (
             <AlgorithmDistributionChart bins={distribution} />
@@ -723,6 +834,16 @@ export function AlgPerformanceSubtab({
           title="Move count vs time per move"
           description="Time per move is unassisted median divided by the algorithm move count."
           sampleCount={moveScatterRows.length}
+          tableData={{
+            columns: [
+              { header: "Target", accessor: (row) => row.algorithm.target },
+              { header: "Method", accessor: (row) => METHOD_LABELS[row.algorithm.method] },
+              { header: "Moves", accessor: (row) => String(row.moveCount) },
+              { header: "Time / move", accessor: (row) => formatAlgMs(row.timePerMoveMs) },
+              { header: "Attempts", accessor: (row) => formatCount(row.attempts) },
+            ],
+            rows: moveScatterRows,
+          }}
         >
           {moveScatterRows.length > 0 ? (
             <AlgorithmMoveTimeScatterChart rows={performanceRows} />
@@ -783,6 +904,25 @@ export function AlgPerformanceSubtab({
         title="Retention by interval"
         description={`Captured pass rate by interval before the attempt. Each bucket needs at least ${MIN_RETENTION_BUCKET_N} captured attempts.`}
         sampleCount={interval.capturedCount}
+        tableData={{
+          columns: [
+            { header: "Interval bucket", accessor: (bucket) => bucket.label },
+            { header: "Captured n", accessor: (bucket) => String(bucket.attempts) },
+            { header: "Success", accessor: (bucket) => String(bucket.passCount) },
+            {
+              header: "Pass rate",
+              accessor: (bucket) =>
+                bucket.sufficient && bucket.passRate !== null
+                  ? formatAlgPercent(bucket.passRate)
+                  : "Collecting data",
+            },
+            {
+              header: "Minimum",
+              accessor: (bucket) => `Need ≥ ${bucket.required}`,
+            },
+          ],
+          rows: interval.buckets,
+        }}
       >
         <div className="space-y-3">
           <CaptureGuard

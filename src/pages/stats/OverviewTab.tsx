@@ -6,6 +6,7 @@ import {
   Timer,
   TrendingUp,
 } from "lucide-react";
+import { useMemo } from "react";
 import { Link } from "react-router";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { summarizeAlgorithms } from "@/lib/stats/algorithm-analytics";
@@ -35,6 +36,11 @@ import {
 import { useCoverageSettings } from "@/lib/stats/use-coverage-settings";
 import { formatDuration } from "@/lib/timer/solve-stats";
 import { cn } from "@/lib/utils";
+import {
+  buildCountCompare,
+  buildDurationCompare,
+  buildRateCompare,
+} from "./compare-helpers";
 import type { StatsData } from "./stats-data";
 import { GoalsPanel } from "./GoalsPanel";
 import {
@@ -116,62 +122,145 @@ export function OverviewTab({
   onUpdateFilters?: (next: StatsFilterState) => void;
 }) {
   const coverageSettings = useCoverageSettings();
-  const timerSolves = filterByRange(
-    data.timerSolves,
-    data.primaryWindow ?? range,
-    now,
-  );
-  const single = summarizeTimerMode(timerSolves, "single");
-  const multi = summarizeTimerMode(timerSolves, "multi");
-  const memoSnapshot = summarizeMemoSnapshot(data.memoPairs, now);
-  const algorithmSnapshot = summarizeAlgorithms(data.algorithms, now);
-  const activity = buildTrainingActivity(
-    data.timerSolves,
-    data.algorithmAttempts,
-    data.memoReviews,
-    data.primaryWindow ?? range,
-    now,
-  );
-  const mostMissed = buildMemoMostMissed(data.memoPairs, 5);
-  const sessions = buildTimerSessionSummaries(timerSolves, data.sessions).slice(
-    0,
-    5,
-  );
+  const effectiveRange = data.primaryWindow ?? range;
   const primaryWindow = data.primaryWindow ?? null;
   const compareWindow = data.compareWindow ?? null;
-  const hero = buildOverviewHeroMetrics(
-    data,
-    primaryWindow,
+  const compareData = data.compareData ?? null;
+  const compareActive = Boolean(compareData || compareWindow !== null);
+  const compareLabel = compareData?.label ?? "Previous period";
+
+  const timerSolves = useMemo(
+    () => filterByRange(data.timerSolves, effectiveRange, now),
+    [data.timerSolves, effectiveRange, now],
+  );
+  const single = useMemo(
+    () => summarizeTimerMode(timerSolves, "single"),
+    [timerSolves],
+  );
+  const multi = useMemo(
+    () => summarizeTimerMode(timerSolves, "multi"),
+    [timerSolves],
+  );
+  const memoSnapshot = useMemo(
+    () => summarizeMemoSnapshot(data.memoPairs, now),
+    [data.memoPairs, now],
+  );
+  const algorithmSnapshot = useMemo(
+    () => summarizeAlgorithms(data.algorithms, now),
+    [data.algorithms, now],
+  );
+  const activity = useMemo(
+    () =>
+      buildTrainingActivity(
+        data.timerSolves,
+        data.algorithmAttempts,
+        data.memoReviews,
+        effectiveRange,
+        now,
+      ),
+    [
+      data.algorithmAttempts,
+      data.memoReviews,
+      data.timerSolves,
+      effectiveRange,
+      now,
+    ],
+  );
+  const compareActivity = useMemo(() => {
+    if (!compareActive) return null;
+    if (compareData) {
+      return buildTrainingActivity(
+        compareData.timerSolves,
+        compareData.algorithmAttempts,
+        compareData.memoReviews,
+        compareData.window ?? effectiveRange,
+        now,
+      );
+    }
+    if (compareWindow === null) return null;
+    return buildTrainingActivity(
+      data.timerSolves,
+      data.algorithmAttempts,
+      data.memoReviews,
+      compareWindow,
+      now,
+    );
+  }, [
+    compareActive,
+    compareData,
     compareWindow,
-    now,
-  );
-  const heatmapDays = buildCalendarHeatmap(data, 6, now);
-  const whatChanged = buildWhatChangedInsights(
-    data,
-    primaryWindow,
-    compareWindow,
-    now,
-  );
-  const focusNext = buildFocusNextItems(
-    { ...data, coverageSettings },
-    now,
-  );
-  const dueReadiness = buildDueReadinessSummary(
-    data.memoPairs,
-    data.algorithms,
-    now,
-  );
-  const milestones = buildMilestonesAndStreaks(
-    data.timerSolves,
-    data.memoReviews,
     data.algorithmAttempts,
+    data.memoReviews,
+    data.timerSolves,
+    effectiveRange,
     now,
+  ]);
+  const mostMissed = useMemo(
+    () => buildMemoMostMissed(data.memoPairs, 5),
+    [data.memoPairs],
+  );
+  const sessions = useMemo(
+    () => buildTimerSessionSummaries(timerSolves, data.sessions).slice(0, 5),
+    [data.sessions, timerSolves],
+  );
+  const hero = useMemo(
+    () =>
+      buildOverviewHeroMetrics(
+        data,
+        primaryWindow,
+        compareWindow,
+        now,
+        compareData,
+      ),
+    [compareData, compareWindow, data, now, primaryWindow],
+  );
+  const heatmapDays = useMemo(
+    () => buildCalendarHeatmap(data, 6, now),
+    [data, now],
+  );
+  const whatChanged = useMemo(
+    () =>
+      buildWhatChangedInsights(
+        data,
+        primaryWindow,
+        compareWindow,
+        now,
+        compareData,
+      ),
+    [compareData, compareWindow, data, now, primaryWindow],
+  );
+  const focusNext = useMemo(
+    () => buildFocusNextItems({ ...data, coverageSettings }, now),
+    [coverageSettings, data, now],
+  );
+  const dueReadiness = useMemo(
+    () => buildDueReadinessSummary(data.memoPairs, data.algorithms, now),
+    [data.algorithms, data.memoPairs, now],
+  );
+  const milestones = useMemo(
+    () =>
+      buildMilestonesAndStreaks(
+        data.timerSolves,
+        data.memoReviews,
+        data.algorithmAttempts,
+        now,
+      ),
+    [data.algorithmAttempts, data.memoReviews, data.timerSolves, now],
   );
   const readinessRows = [
     { label: "Memo", split: dueReadiness.memo },
     { label: "Algorithms", split: dueReadiness.algorithms },
     { label: "Total", split: dueReadiness.total },
   ];
+  const activityTotal = useMemo(
+    () => activity.points.reduce((sum, point) => sum + point.total, 0),
+    [activity.points],
+  );
+  const compareActivityTotal = useMemo(
+    () =>
+      compareActivity?.points.reduce((sum, point) => sum + point.total, 0) ?? 0,
+    [compareActivity],
+  );
   const handleHeatmapDayClick = (dayKey: string) => {
     if (!filters || !onUpdateFilters) return;
     onUpdateFilters({
@@ -186,29 +275,56 @@ export function OverviewTab({
         <MetricCard
           label="Valid solves"
           value={hero.validSolves.value === null ? "--" : String(hero.validSolves.value)}
-          delta={hero.validSolves.deltaPercent}
-          deltaLabel="vs previous period"
           sampleCount={hero.validSolves.n}
+          compare={
+            compareActive
+              ? buildCountCompare(
+                  hero.validSolves.value,
+                  hero.validSolves.previous,
+                  hero.validSolves.n,
+                  hero.validSolves.previousN,
+                  { baselineLabel: compareLabel },
+                )
+              : undefined
+          }
           tooltip="Timer solves completed without a DNF in this range."
           icon={Timer}
         />
         <MetricCard
           label="Median time"
           value={formatMs(hero.medianTimeMs.value)}
-          delta={hero.medianTimeMs.deltaPercent}
-          deltaLabel="vs previous period"
           lowerIsBetter
           sampleCount={hero.medianTimeMs.n}
+          compare={
+            compareActive
+              ? buildDurationCompare(
+                  hero.medianTimeMs.value,
+                  hero.medianTimeMs.previous,
+                  hero.medianTimeMs.n,
+                  hero.medianTimeMs.previousN,
+                  { baselineLabel: compareLabel, lowerIsBetter: true },
+                )
+              : undefined
+          }
           tooltip="Middle valid solve time: half of valid solves are faster and half are slower."
           icon={TrendingUp}
         />
         <MetricCard
           label="DNF rate"
           value={formatPercent(hero.dnfRate.value, 1)}
-          delta={hero.dnfRate.deltaPoints}
-          deltaFormat="pp"
-          deltaLabel="vs previous period"
+          lowerIsBetter
           sampleCount={hero.dnfRate.n}
+          compare={
+            compareActive
+              ? buildRateCompare(
+                  hero.dnfRate.value,
+                  hero.dnfRate.previous,
+                  hero.dnfRate.n,
+                  hero.dnfRate.previousN,
+                  { baselineLabel: compareLabel, lowerIsBetter: true },
+                )
+              : undefined
+          }
           tooltip="Share of timer solves marked DNF in this range."
           icon={Brain}
         />
@@ -216,10 +332,18 @@ export function OverviewTab({
           <MetricCard
             label="Memo share"
             value={formatPercent(hero.memoShare.value, 1)}
-            delta={hero.memoShare.deltaPoints}
-            deltaFormat="pp"
-            deltaLabel="vs previous period"
             sampleCount={hero.memoShare.n}
+            compare={
+              compareActive
+                ? buildRateCompare(
+                    hero.memoShare.value,
+                    hero.memoShare.previous,
+                    hero.memoShare.n,
+                    hero.memoShare.previousN,
+                    { baselineLabel: compareLabel },
+                  )
+                : undefined
+            }
             tooltip="Share of total solve time spent memorizing on multi-phase solves."
             icon={Layers3}
           />
@@ -238,9 +362,18 @@ export function OverviewTab({
               ? "--"
               : `${hero.practiceMinutes.value.toFixed(1)} min`
           }
-          delta={hero.practiceMinutes.deltaPercent}
-          deltaLabel="vs previous period"
           sampleCount={hero.practiceMinutes.n}
+          compare={
+            compareActive
+              ? buildCountCompare(
+                  hero.practiceMinutes.value,
+                  hero.practiceMinutes.previous,
+                  hero.practiceMinutes.n,
+                  hero.practiceMinutes.previousN,
+                  { baselineLabel: compareLabel, digits: 1, suffix: "min" },
+                )
+              : undefined
+          }
           tooltip="Estimated minutes of recorded timer, memo, and algorithm practice."
           icon={BookOpenCheck}
         />
@@ -253,13 +386,13 @@ export function OverviewTab({
         </p>
       )}
 
-      <section className="space-y-3">
+      <section className="space-y-3" aria-live="polite" aria-label="What changed insights">
         <SectionHeading
           title="What changed"
           description={
-            compareWindow === null
+            !compareActive
               ? "Enable Compare to see period-over-period changes."
-              : "Largest shifts compared with the selected comparison window."
+              : `Largest shifts compared with ${compareLabel.toLowerCase()}.`
           }
         />
         {whatChanged.length > 0 ? (
@@ -281,7 +414,7 @@ export function OverviewTab({
         ) : (
           <Card>
             <CardContent className="p-4 text-sm text-muted-foreground">
-              {compareWindow === null
+              {!compareActive
                 ? "Turn on Compare above to compare the current range against another period."
                 : "No comparable changes in this window yet."}
             </CardContent>
@@ -345,7 +478,7 @@ export function OverviewTab({
                   data-day-key={day.dayKey}
                   data-level={day.level}
                   disabled={!filters || !onUpdateFilters}
-                  aria-label={`${day.dayKey}: ${day.total} activities`}
+                  aria-label={`${day.dayKey}: ${day.total} activities (intensity ${day.level} of 4)`}
                   aria-pressed={selected}
                   title={`${day.dayKey} · ${day.total} activities · ${day.minutes.toFixed(1)} min`}
                   onClick={() => handleHeatmapDayClick(day.dayKey)}
@@ -491,37 +624,74 @@ export function OverviewTab({
         <DataHealthBanner issues={data.dataHealth} />
         <ChartCard
           title="Training activity"
-          description="Training mix over time: completed timer solves, algorithm attempts, and memo reviews by period."
-          sampleCount={activity.points.reduce((sum, point) => sum + point.total, 0)}
+          description={
+            compareActivity
+              ? `Training mix over time vs ${compareLabel} (nA=${activityTotal} vs nB=${compareActivityTotal}).`
+              : "Training mix over time: completed timer solves, algorithm attempts, and memo reviews by period."
+          }
+          sampleCount={compareActivity ? undefined : activityTotal}
+          action={
+            compareActivity ? (
+              <Badge tone="neutral" className="tabular-nums">
+                nA={activityTotal} vs nB={compareActivityTotal}
+              </Badge>
+            ) : undefined
+          }
           tableData={{
             columns: [
               {
                 header: "Period",
-                accessor: (point: TrainingActivityPoint) => point.label,
+                accessor: (point: TrainingActivityPoint & { baselineTotal?: number | null }) =>
+                  point.label,
               },
               {
                 header: "Timer",
-                accessor: (point: TrainingActivityPoint) => String(point.timer),
+                accessor: (point: TrainingActivityPoint & { baselineTotal?: number | null }) =>
+                  String(point.timer),
               },
               {
                 header: "Algorithms",
-                accessor: (point: TrainingActivityPoint) =>
+                accessor: (point: TrainingActivityPoint & { baselineTotal?: number | null }) =>
                   String(point.algorithm),
               },
               {
                 header: "Memo",
-                accessor: (point: TrainingActivityPoint) => String(point.memo),
+                accessor: (point: TrainingActivityPoint & { baselineTotal?: number | null }) =>
+                  String(point.memo),
               },
               {
                 header: "Total",
-                accessor: (point: TrainingActivityPoint) => String(point.total),
+                accessor: (point: TrainingActivityPoint & { baselineTotal?: number | null }) =>
+                  String(point.total),
               },
+              ...(compareActivity
+                ? [
+                    {
+                      header: "Baseline total",
+                      accessor: (
+                        point: TrainingActivityPoint & { baselineTotal?: number | null },
+                      ) =>
+                        point.baselineTotal === null || point.baselineTotal === undefined
+                          ? "--"
+                          : String(point.baselineTotal),
+                    },
+                  ]
+                : []),
             ],
-            rows: activity.points,
+            rows: compareActivity
+              ? activity.points.map((point, index) => ({
+                  ...point,
+                  baselineTotal: compareActivity.points[index]?.total ?? null,
+                }))
+              : activity.points,
           }}
         >
           {activity.points.some((point) => point.total > 0) ? (
-            <TrainingActivityChart points={activity.points} />
+            <TrainingActivityChart
+              points={activity.points}
+              comparePoints={compareActivity?.points}
+              compareLabel={compareLabel}
+            />
           ) : (
             <EmptyChart
               message="No training activity in this range yet."

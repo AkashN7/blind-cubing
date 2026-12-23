@@ -84,10 +84,13 @@ function signedRateDelta(a: number | null, b: number | null): string {
 export function SolvesCollectionsSubtab({
   data,
   solves,
+  compareSolves,
+  filters,
 }: SolvesSubtabProps) {
   const [compareAId, setCompareAId] = useState("");
   const [compareBId, setCompareBId] = useState("");
 
+  const compareSessionId = filters?.compareSessionId;
   const rows = useMemo<CollectionSummaryRow[]>(() => {
     const nameById = new Map(
       data.sessions.map((session) => [session.id, session.name]),
@@ -97,6 +100,20 @@ export function SolvesCollectionsSubtab({
       const group = groups.get(solve.sessionId) ?? [];
       group.push(solve);
       groups.set(solve.sessionId, group);
+    }
+    if (compareSessionId && compareSolves) {
+      for (const solve of compareSolves) {
+        if (solve.sessionId !== compareSessionId) continue;
+        if (
+          groups.has(solve.sessionId) &&
+          solves.some((s) => s.sessionId === solve.sessionId)
+        ) {
+          continue;
+        }
+        const group = groups.get(solve.sessionId) ?? [];
+        group.push(solve);
+        groups.set(solve.sessionId, group);
+      }
     }
 
     return Array.from(groups.entries())
@@ -125,7 +142,7 @@ export function SolvesCollectionsSubtab({
         (left, right) =>
           right.lastAt - left.lastAt || left.name.localeCompare(right.name),
       );
-  }, [data.sessions, solves]);
+  }, [compareSessionId, compareSolves, data.sessions, solves]);
 
   const columns = useMemo<ColumnDef<CollectionSummaryRow, unknown>[]>(
     () => [
@@ -220,10 +237,12 @@ export function SolvesCollectionsSubtab({
     [],
   );
 
+  const effectiveAId = compareAId || filters?.sessionId || "";
+  const effectiveBId = compareBId || filters?.compareSessionId || "";
   const selectedA =
-    rows.find((row) => row.id === compareAId) ?? rows[0] ?? null;
+    rows.find((row) => row.id === effectiveAId) ?? rows[0] ?? null;
   const selectedB =
-    rows.find((row) => row.id === compareBId && row.id !== selectedA?.id) ??
+    rows.find((row) => row.id === effectiveBId && row.id !== selectedA?.id) ??
     rows.find((row) => row.id !== selectedA?.id) ??
     null;
 

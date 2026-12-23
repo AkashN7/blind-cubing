@@ -111,13 +111,25 @@ export function MemoDueForecastChart({
 
 export function MemoRetentionTrendChart({
   points,
+  comparePoints,
+  compareLabel = "Baseline",
 }: {
   points: MemoRetentionTrendPoint[];
+  comparePoints?: MemoRetentionTrendPoint[];
+  compareLabel?: string;
 }) {
+  const hasCompare = Boolean(comparePoints && comparePoints.length > 0);
+  const chartData = hasCompare
+    ? points.map((point, index) => ({
+        ...point,
+        baselineTypedAccuracy: comparePoints?.[index]?.typedAccuracy ?? null,
+      }))
+    : points;
+
   return (
     <ChartFrame label="True versus assisted retention over time">
       <LineChart
-        data={points}
+        data={chartData}
         margin={{ top: 8, right: 8, left: -18, bottom: 0 }}
       >
         <CartesianGrid vertical={false} stroke={GRID_STROKE} />
@@ -163,6 +175,19 @@ export function MemoRetentionTrendChart({
           dot={false}
           connectNulls={false}
         />
+        {hasCompare && (
+          <Line
+            type="monotone"
+            dataKey="baselineTypedAccuracy"
+            name={`${compareLabel} typed accuracy`}
+            stroke="var(--muted-foreground)"
+            strokeWidth={1.5}
+            strokeDasharray="4 4"
+            dot={false}
+            connectNulls={false}
+            isAnimationActive={false}
+          />
+        )}
       </LineChart>
     </ChartFrame>
   );

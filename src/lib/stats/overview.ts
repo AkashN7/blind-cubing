@@ -303,23 +303,51 @@ function heroMetric(
   };
 }
 
+export interface OverviewCompareData {
+  timerSolves: readonly Solve[];
+  algorithmAttempts: readonly Solve[];
+  memoReviews: readonly MemoReviewEvent[];
+  window?: TimeWindow | null;
+}
+
 export function buildOverviewHeroMetrics(
   data: OverviewData,
   primaryWindow: TimeWindow | null,
   compareWindow: TimeWindow | null,
   now = Date.now(),
+  compareData?: OverviewCompareData | null,
 ): OverviewHeroMetrics {
   const timer = timerWindowStats(data, primaryWindow, now);
   const algorithm = algorithmWindowStats(data, primaryWindow, now);
   const memo = memoWindowStats(data, primaryWindow, now);
-  const previousTimer =
-    compareWindow === null ? null : timerWindowStats(data, compareWindow, now);
-  const previousAlgorithm =
-    compareWindow === null
+  const hasCompare = compareData !== undefined && compareData !== null;
+  const previousTimer = hasCompare
+    ? timerWindowStats(
+        { ...data, timerSolves: compareData.timerSolves },
+        compareData.window ?? null,
+        now,
+      )
+    : compareWindow === null
+      ? null
+      : timerWindowStats(data, compareWindow, now);
+  const previousAlgorithm = hasCompare
+    ? algorithmWindowStats(
+        { ...data, algorithmAttempts: compareData.algorithmAttempts },
+        compareData.window ?? null,
+        now,
+      )
+    : compareWindow === null
       ? null
       : algorithmWindowStats(data, compareWindow, now);
-  const previousMemo =
-    compareWindow === null ? null : memoWindowStats(data, compareWindow, now);
+  const previousMemo = hasCompare
+    ? memoWindowStats(
+        { ...data, memoReviews: compareData.memoReviews },
+        compareData.window ?? null,
+        now,
+      )
+    : compareWindow === null
+      ? null
+      : memoWindowStats(data, compareWindow, now);
 
   const practiceMs = timer.practiceMs + algorithm.practiceMs + memo.elapsedMs;
   const previousPracticeMs =
@@ -566,15 +594,35 @@ export function buildWhatChangedInsights(
   primaryWindow: TimeWindow | null,
   compareWindow: TimeWindow | null,
   now = Date.now(),
+  compareData?: OverviewCompareData | null,
 ): WhatChangedInsight[] {
-  if (compareWindow === null) return [];
+  const hasCompare = compareData !== undefined && compareData !== null;
+  if (compareWindow === null && !hasCompare) return [];
 
   const currentTimer = timerWindowStats(data, primaryWindow, now);
-  const previousTimer = timerWindowStats(data, compareWindow, now);
+  const previousTimer = hasCompare
+    ? timerWindowStats(
+        { ...data, timerSolves: compareData.timerSolves },
+        compareData.window ?? null,
+        now,
+      )
+    : timerWindowStats(data, compareWindow, now);
   const currentMemo = memoWindowStats(data, primaryWindow, now);
-  const previousMemo = memoWindowStats(data, compareWindow, now);
+  const previousMemo = hasCompare
+    ? memoWindowStats(
+        { ...data, memoReviews: compareData.memoReviews },
+        compareData.window ?? null,
+        now,
+      )
+    : memoWindowStats(data, compareWindow, now);
   const currentAlgorithm = algorithmWindowStats(data, primaryWindow, now);
-  const previousAlgorithm = algorithmWindowStats(data, compareWindow, now);
+  const previousAlgorithm = hasCompare
+    ? algorithmWindowStats(
+        { ...data, algorithmAttempts: compareData.algorithmAttempts },
+        compareData.window ?? null,
+        now,
+      )
+    : algorithmWindowStats(data, compareWindow, now);
   const candidates: InsightEntry[] = [];
 
   if (

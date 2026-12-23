@@ -97,17 +97,24 @@ function percentFormatter(value: unknown): string {
 export function TimerProgressionChart({
   points,
   visibleAverages,
+  comparePoints,
+  compareLabel = "Baseline",
 }: {
   points: TimerAttemptPoint[];
   visibleAverages: ReadonlySet<TimerProgressionAverage>;
+  comparePoints?: TimerAttemptPoint[];
+  compareLabel?: string;
 }) {
-  const data = points.map((point) => ({
+  const hasCompare = Boolean(comparePoints && comparePoints.length > 0);
+  const data = points.map((point, index) => ({
     ...point,
     bandBase: point.rollingP25Ms,
     bandSize:
       point.rollingP25Ms !== null && point.rollingP75Ms !== null
         ? Math.max(0, point.rollingP75Ms - point.rollingP25Ms)
         : null,
+    baselineRollingMedianMs:
+      comparePoints?.[index]?.rollingMedianMs ?? null,
   }));
   const singlePbPoints = points.filter(
     (point) => point.isSinglePb && point.timeMs !== null,
@@ -185,6 +192,19 @@ export function TimerProgressionChart({
           connectNulls={false}
           isAnimationActive={false}
         />
+        {hasCompare && (
+          <Line
+            type="monotone"
+            dataKey="baselineRollingMedianMs"
+            name={`${compareLabel} median`}
+            stroke="var(--muted-foreground)"
+            strokeWidth={1.5}
+            strokeDasharray="4 4"
+            dot={false}
+            connectNulls={false}
+            isAnimationActive={false}
+          />
+        )}
         {TIMER_PROGRESSION_AVERAGES.filter((key) =>
           visibleAverages.has(key),
         ).map((key) => (
@@ -297,13 +317,25 @@ export interface TimerDnfTrendPoint {
 
 export function TimerDnfRateTrendChart({
   points,
+  comparePoints,
+  compareLabel = "Baseline",
 }: {
   points: TimerDnfTrendPoint[];
+  comparePoints?: TimerDnfTrendPoint[];
+  compareLabel?: string;
 }) {
+  const hasCompare = Boolean(comparePoints && comparePoints.length > 0);
+  const data = hasCompare
+    ? points.map((point, index) => ({
+        ...point,
+        baselineDnfRate: comparePoints?.[index]?.dnfRate ?? null,
+      }))
+    : points;
+
   return (
     <ChartFrame label="Rolling DNF rate over solve attempts">
       <LineChart
-        data={points}
+        data={data}
         margin={{ top: 8, right: 8, left: -12, bottom: 0 }}
       >
         <CartesianGrid vertical={false} stroke={GRID_STROKE} />
@@ -321,6 +353,7 @@ export function TimerDnfRateTrendChart({
           formatter={percentFormatter}
           labelFormatter={(label) => `Solve ${label}`}
         />
+        {hasCompare && <Legend wrapperStyle={LEGEND_STYLE} />}
         <Line
           type="monotone"
           dataKey="dnfRate"
@@ -330,6 +363,19 @@ export function TimerDnfRateTrendChart({
           dot={false}
           isAnimationActive={false}
         />
+        {hasCompare && (
+          <Line
+            type="monotone"
+            dataKey="baselineDnfRate"
+            name={`${compareLabel} DNF rate`}
+            stroke="var(--muted-foreground)"
+            strokeWidth={1.5}
+            strokeDasharray="4 4"
+            dot={false}
+            connectNulls={false}
+            isAnimationActive={false}
+          />
+        )}
       </LineChart>
     </ChartFrame>
   );
@@ -383,13 +429,25 @@ export interface TimerMemoSharePoint {
 
 export function TimerMemoShareChart({
   points,
+  comparePoints,
+  compareLabel = "Baseline",
 }: {
   points: TimerMemoSharePoint[];
+  comparePoints?: TimerMemoSharePoint[];
+  compareLabel?: string;
 }) {
+  const hasCompare = Boolean(comparePoints && comparePoints.length > 0);
+  const data = hasCompare
+    ? points.map((point, index) => ({
+        ...point,
+        baselineShare: comparePoints?.[index]?.share ?? null,
+      }))
+    : points;
+
   return (
     <ChartFrame label="Memo share trend over multi-phase split solves">
       <LineChart
-        data={points}
+        data={data}
         margin={{ top: 8, right: 8, left: -12, bottom: 0 }}
       >
         <CartesianGrid vertical={false} stroke={GRID_STROKE} />
@@ -407,6 +465,7 @@ export function TimerMemoShareChart({
           formatter={percentFormatter}
           labelFormatter={(label) => `Split ${label}`}
         />
+        {hasCompare && <Legend wrapperStyle={LEGEND_STYLE} />}
         <Line
           type="monotone"
           dataKey="share"
@@ -416,6 +475,19 @@ export function TimerMemoShareChart({
           dot={false}
           isAnimationActive={false}
         />
+        {hasCompare && (
+          <Line
+            type="monotone"
+            dataKey="baselineShare"
+            name={`${compareLabel} share`}
+            stroke="var(--muted-foreground)"
+            strokeWidth={1.5}
+            strokeDasharray="4 4"
+            dot={false}
+            connectNulls={false}
+            isAnimationActive={false}
+          />
+        )}
       </LineChart>
     </ChartFrame>
   );

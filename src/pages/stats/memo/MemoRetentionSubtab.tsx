@@ -11,7 +11,8 @@ import {
 import { formatCount } from "@/lib/stats/format";
 import { MIN_RETENTION_BUCKET_N } from "@/lib/stats/sample-size";
 import { formatDuration } from "@/lib/timer/solve-stats";
-import { ChartCard, MetricCard } from "../StatsUi";
+import { buildDurationCompare, buildRateCompare } from "../compare-helpers";
+import { Badge, ChartCard, MetricCard } from "../StatsUi";
 import {
   MemoIntervalRetentionChart,
   MemoLatencyScatterChart,
@@ -63,6 +64,9 @@ export function MemoRetentionSubtab({
   now,
   allDirectionEvents,
   rangeDirectionEvents,
+  compareDirectionEvents,
+  compareWindow,
+  compareLabel,
 }: MemoSubtabProps) {
   const effectiveWindow = data.primaryWindow ?? range;
 
@@ -76,6 +80,18 @@ export function MemoRetentionSubtab({
       ),
     [allDirectionEvents, direction, effectiveWindow, now],
   );
+  const compareTrend = useMemo(
+    () =>
+      compareDirectionEvents
+        ? buildMemoRetentionTrend(
+            compareDirectionEvents,
+            compareWindow ?? effectiveWindow,
+            now,
+            direction,
+          )
+        : null,
+    [compareDirectionEvents, compareWindow, direction, effectiveWindow, now],
+  );
   const interval = useMemo(
     () => buildRetentionByInterval(rangeDirectionEvents, direction),
     [direction, rangeDirectionEvents],
@@ -84,9 +100,23 @@ export function MemoRetentionSubtab({
     () => summarizeMemoLatencyAndEfficiency(rangeDirectionEvents, direction),
     [direction, rangeDirectionEvents],
   );
+  const compareLatency = useMemo(
+    () =>
+      compareDirectionEvents
+        ? summarizeMemoLatencyAndEfficiency(compareDirectionEvents, direction)
+        : null,
+    [compareDirectionEvents, direction],
+  );
   const lapses = useMemo(
     () => analyzeMemoLapsesAndAdherence(rangeDirectionEvents, direction),
     [direction, rangeDirectionEvents],
+  );
+  const compareLapses = useMemo(
+    () =>
+      compareDirectionEvents
+        ? analyzeMemoLapsesAndAdherence(compareDirectionEvents, direction)
+        : null,
+    [compareDirectionEvents, direction],
   );
   const fatigue = useMemo(
     () => analyzeMemoSittingFatigue(rangeDirectionEvents, direction),
@@ -94,6 +124,7 @@ export function MemoRetentionSubtab({
   );
 
   const summary = trend.summary;
+  const compareSummary = compareTrend?.summary ?? null;
   const matureBucket = interval.buckets[interval.buckets.length - 1];
   const intervalUncaptured =
     interval.totalCount > 0 && interval.capturedCount < interval.totalCount;
@@ -135,6 +166,17 @@ export function MemoRetentionSubtab({
           sampleCount={summary.typedAttempts}
           tooltip="Accuracy on typed answers only. Reveals are excluded from this rate."
           hint={`${summary.typedCorrect} of ${summary.typedAttempts} typed reviews correct`}
+          compare={
+            compareSummary
+              ? buildRateCompare(
+                  summary.typedOnlyAccuracy,
+                  compareSummary.typedOnlyAccuracy,
+                  summary.typedAttempts,
+                  compareSummary.typedAttempts,
+                  { baselineLabel: compareLabel },
+                )
+              : undefined
+          }
         />
         <MetricCard
           label="All-review accuracy"
@@ -143,6 +185,17 @@ export function MemoRetentionSubtab({
           sampleCount={summary.totalAttempts}
           tooltip="Accuracy across all reviews, counting revealed answers as incorrect."
           hint={`${summary.allCorrect} of ${summary.totalAttempts} reviews correct`}
+          compare={
+            compareSummary
+              ? buildRateCompare(
+                  summary.allReviewAccuracy,
+                  compareSummary.allReviewAccuracy,
+                  summary.totalAttempts,
+                  compareSummary.totalAttempts,
+                  { baselineLabel: compareLabel },
+                )
+              : undefined
+          }
         />
         <MetricCard
           label="Reveal rate"
@@ -151,13 +204,35 @@ export function MemoRetentionSubtab({
           sampleCount={summary.totalAttempts}
           tooltip="Share of reviews where the answer was revealed instead of typed."
           hint={`${summary.revealCount} reveals in this range`}
+          compare={
+            compareSummary
+              ? buildRateCompare(
+                  summary.revealRate,
+                  compareSummary.revealRate,
+                  summary.totalAttempts,
+                  compareSummary.totalAttempts,
+                  { baselineLabel: compareLabel, lowerIsBetter: true },
+                )
+              : undefined
+          }
         />
       </div>
 
       <ChartCard
         title="True vs assisted retention"
-        description="Typed-only accuracy, all-review accuracy, and reveal rate over time in this direction."
-        sampleCount={summary.totalAttempts}
+        description={
+          compareSummary
+            ? `Typed-only accuracy, all-review accuracy, and reveal rate vs ${compareLabel ?? "Baseline"} (nA=${summary.totalAttempts} vs nB=${compareSummary.totalAttempts}).`
+            : "Typed-only accuracy, all-review accuracy, and reveal rate over time in this direction."
+        }
+        sampleCount={compareSummary ? undefined : summary.totalAttempts}
+        action={
+          compareSummary ? (
+            <Badge tone="neutral" className="tabular-nums">
+              nA={summary.totalAttempts} vs nB={compareSummary.totalAttempts}
+            </Badge>
+          ) : undefined
+        }
         tableData={{
           columns: [
             { header: "Period", accessor: (point) => point.label },
@@ -166,6 +241,18 @@ export function MemoRetentionSubtab({
               header: "Typed-only accuracy",
               accessor: (point) => formatMemoPercent(point.typedAccuracy),
             },
+            ...(compareTrend
+              ? [
+                  {
+                    header: "Baseline typed accuracy",
+                    accessor: (
+                      point: (typeof trend.points)[number] & {
+                        baselineTypedAccuracy?: number | null;
+                      },
+                    ) => formatMemoPercent(point.baselineTypedAccuracy),
+                  },
+                ]
+              : []),
             { header: "All-review n", accessor: (point) => String(point.allAttempts) },
             {
               header: "All-review accuracy",
@@ -176,7 +263,13 @@ export function MemoRetentionSubtab({
               accessor: (point) => formatMemoPercent(point.revealRate),
             },
           ],
-          rows: trend.points,
+          rows: compareTrend
+            ? trend.points.map((point, index) => ({
+                ...point,
+                baselineTypedAccuracy:
+                  compareTrend.points[index]?.typedAccuracy ?? null,
+              }))
+            : trend.points,
         }}
       >
         <div className="space-y-3">
@@ -184,7 +277,11 @@ export function MemoRetentionSubtab({
             <CollectingDataNotice detail="No reviews in this range." />
           ) : (
             <>
-              <MemoRetentionTrendChart points={trend.points} />
+              <MemoRetentionTrendChart
+                points={trend.points}
+                comparePoints={compareTrend?.points}
+                compareLabel={compareLabel}
+              />
               {summary.typedAttempts === 0 && (
                 <p className="text-xs text-muted-foreground">
                   No typed attempts yet in this range; typed-only accuracy is
@@ -304,8 +401,20 @@ export function MemoRetentionSubtab({
 
         <ChartCard
           title="Lapses & adherence"
-          description="Missed reviews after a learned interval, recovery after a miss, and late-review adherence."
-          sampleCount={lapses.intervalCapturedCount}
+          description={
+            compareLapses
+              ? `Missed reviews after a learned interval vs ${compareLabel ?? "Baseline"} (nA=${formatCount(lapses.intervalCapturedCount)} vs nB=${formatCount(compareLapses.intervalCapturedCount)}).`
+              : "Missed reviews after a learned interval, recovery after a miss, and late-review adherence."
+          }
+          sampleCount={compareLapses ? undefined : lapses.intervalCapturedCount}
+          action={
+            compareLapses ? (
+              <Badge tone="neutral" className="tabular-nums">
+                nA={formatCount(lapses.intervalCapturedCount)} vs nB=
+                {formatCount(compareLapses.intervalCapturedCount)}
+              </Badge>
+            ) : undefined
+          }
         >
           <div className="space-y-3">
             <CaptureGuard
@@ -402,7 +511,16 @@ export function MemoRetentionSubtab({
               value={medianLatencyValue}
               hint={
                 latencySufficient
-                  ? `n=${formatCount(latency.capturedCount)} captured`
+                  ? compareLatency &&
+                    compareLatency.capturedCount >= MIN_RETENTION_BUCKET_N &&
+                    compareLatency.medianElapsedMs !== null
+                    ? `${buildDurationCompare(
+                        latency.medianElapsedMs,
+                        compareLatency.medianElapsedMs,
+                        latency.capturedCount,
+                        compareLatency.capturedCount,
+                      ).deltaText} vs ${formatDuration(compareLatency.medianElapsedMs)} (nA=${formatCount(latency.capturedCount)} vs nB=${formatCount(compareLatency.capturedCount)})`
+                    : `n=${formatCount(latency.capturedCount)} captured`
                   : `Need ≥ ${MIN_RETENTION_BUCKET_N} captured reviews (n=${formatCount(latency.capturedCount)})`
               }
             />

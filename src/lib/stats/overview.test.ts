@@ -744,4 +744,34 @@ describe("overview milestones and streaks", () => {
       timestamp: dayAtOffset(-2),
     });
   });
+
+  it("supports compareData override for collection-vs-collection overview metrics and insights", () => {
+    const primarySolves = [
+      solveWith({ sessionId: "s1", timestamp: dayAtOffset(-1), totalTimeMs: 16_000 }),
+      solveWith({ sessionId: "s1", timestamp: dayAtOffset(-2), totalTimeMs: 18_000 }),
+    ];
+    const compareSolves = [
+      solveWith({ sessionId: "s2", timestamp: dayAtOffset(-1), totalTimeMs: 24_000 }),
+      solveWith({ sessionId: "s2", timestamp: dayAtOffset(-2), totalTimeMs: 26_000 }),
+    ];
+
+    const data = overviewData({ timerSolves: primarySolves });
+    const compareOverride = {
+      timerSolves: compareSolves,
+      algorithmAttempts: [],
+      memoReviews: [],
+      window: null,
+    };
+
+    const hero = buildOverviewHeroMetrics(data, null, null, now, compareOverride);
+    expect(hero.medianTimeMs.value).toBe(17_000);
+    expect(hero.medianTimeMs.previous).toBe(25_000);
+    expect(hero.medianTimeMs.n).toBe(2);
+    expect(hero.medianTimeMs.previousN).toBe(2);
+
+    const insights = buildWhatChangedInsights(data, null, null, now, compareOverride);
+    expect(insights.some((insight) => insight.id === "timer-median-time")).toBe(
+      true,
+    );
+  });
 });

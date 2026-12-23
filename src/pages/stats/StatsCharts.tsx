@@ -72,12 +72,33 @@ function durationFormatter(value: unknown): string {
 
 export function TrainingActivityChart({
   points,
+  comparePoints,
+  compareLabel = "Baseline",
 }: {
   points: TrainingActivityPoint[];
+  comparePoints?: TrainingActivityPoint[];
+  compareLabel?: string;
 }) {
+  const hasCompare = Boolean(comparePoints && comparePoints.length > 0);
+  const chartData = hasCompare
+    ? points.map((point, index) => ({
+        ...point,
+        baselineTotal: comparePoints?.[index]?.total ?? null,
+      }))
+    : points;
+
   return (
-    <ChartFrame label="Training activity by period">
-      <BarChart data={points} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>
+    <ChartFrame
+      label={
+        hasCompare
+          ? `Training activity by period compared with ${compareLabel}`
+          : "Training activity by period"
+      }
+    >
+      <ComposedChart
+        data={chartData}
+        margin={{ top: 8, right: 8, left: -18, bottom: 0 }}
+      >
         <CartesianGrid vertical={false} stroke={GRID_STROKE} />
         <XAxis dataKey="label" tick={AXIS_TICK} minTickGap={20} />
         <YAxis allowDecimals={false} tick={AXIS_TICK} />
@@ -104,7 +125,20 @@ export function TrainingActivityChart({
           fill="var(--chart-3)"
           radius={[3, 3, 0, 0]}
         />
-      </BarChart>
+        {hasCompare && (
+          <Line
+            type="monotone"
+            dataKey="baselineTotal"
+            name={compareLabel}
+            stroke="var(--muted-foreground)"
+            strokeWidth={2}
+            strokeDasharray="4 4"
+            dot={false}
+            connectNulls={false}
+            isAnimationActive={false}
+          />
+        )}
+      </ComposedChart>
     </ChartFrame>
   );
 }

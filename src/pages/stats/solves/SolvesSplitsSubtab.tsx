@@ -9,6 +9,11 @@ import {
   type MemoExecScatterPoint,
 } from "@/lib/stats/timer-analytics";
 import {
+  buildCountCompare,
+  buildDurationCompare,
+  buildRateCompare,
+} from "../compare-helpers";
+import {
   Badge,
   ChartCard,
   EmptyStateWithTrainerLink,
@@ -28,7 +33,12 @@ import {
   type SolvesSubtabProps,
 } from "./solves-shared";
 
-export function SolvesSplitsSubtab({ solves, mode }: SolvesSubtabProps) {
+export function SolvesSplitsSubtab({
+  solves,
+  compareSolves,
+  compareLabel,
+  mode,
+}: SolvesSubtabProps) {
   const multiSolves = useMemo(
     () =>
       mode === "single"
@@ -36,10 +46,24 @@ export function SolvesSplitsSubtab({ solves, mode }: SolvesSubtabProps) {
         : solves.filter((solve) => classifyTimerMode(solve) === "multi"),
     [mode, solves],
   );
+  const compareMultiSolves = useMemo(
+    () =>
+      !compareSolves || mode === "single"
+        ? null
+        : compareSolves.filter((solve) => classifyTimerMode(solve) === "multi"),
+    [compareSolves, mode],
+  );
 
   const decomposition = useMemo(
     () => summarizeMemoExecDecomposition(multiSolves),
     [multiSolves],
+  );
+  const compareDecomposition = useMemo(
+    () =>
+      compareMultiSolves
+        ? summarizeMemoExecDecomposition(compareMultiSolves)
+        : null,
+    [compareMultiSolves],
   );
 
   const shareTrend = useMemo<TimerMemoSharePoint[]>(
@@ -50,6 +74,17 @@ export function SolvesSplitsSubtab({ solves, mode }: SolvesSubtabProps) {
         dnf: point.dnf,
       })),
     [decomposition],
+  );
+  const compareShareTrend = useMemo<TimerMemoSharePoint[] | null>(
+    () =>
+      compareDecomposition
+        ? compareDecomposition.scatterPoints.map((point) => ({
+            index: point.index,
+            share: point.memoTimeMs / (point.memoTimeMs + point.execTimeMs),
+            dnf: point.dnf,
+          }))
+        : null,
+    [compareDecomposition],
   );
 
   const splitTimeline = useMemo(
@@ -62,21 +97,41 @@ export function SolvesSplitsSubtab({ solves, mode }: SolvesSubtabProps) {
       columns: [
         {
           header: "Split",
-          accessor: (row: TimerMemoSharePoint) => `#${row.index}`,
+          accessor: (row: TimerMemoSharePoint & { baselineShare?: number | null }) =>
+            `#${row.index}`,
         },
         {
           header: "Memo share",
-          accessor: (row: TimerMemoSharePoint) =>
+          accessor: (row: TimerMemoSharePoint & { baselineShare?: number | null }) =>
             formatPercent(row.share, 1),
         },
+        ...(compareShareTrend
+          ? [
+              {
+                header: "Baseline share",
+                accessor: (
+                  row: TimerMemoSharePoint & { baselineShare?: number | null },
+                ) =>
+                  row.baselineShare === null || row.baselineShare === undefined
+                    ? "--"
+                    : formatPercent(row.baselineShare, 1),
+              },
+            ]
+          : []),
         {
           header: "Result",
-          accessor: (row: TimerMemoSharePoint) => (row.dnf ? "DNF" : "Valid"),
+          accessor: (row: TimerMemoSharePoint & { baselineShare?: number | null }) =>
+            row.dnf ? "DNF" : "Valid",
         },
       ],
-      rows: shareTrend,
+      rows: compareShareTrend
+        ? shareTrend.map((point, index) => ({
+            ...point,
+            baselineShare: compareShareTrend[index]?.share ?? null,
+          }))
+        : shareTrend,
     }),
-    [shareTrend],
+    [compareShareTrend, shareTrend],
   );
 
   const timelineTable = useMemo(
@@ -188,12 +243,34 @@ export function SolvesSplitsSubtab({ solves, mode }: SolvesSubtabProps) {
           value={String(decomposition.sampleSize)}
           sampleCount={multiSolves.length}
           hint={`${multiSolves.length} multi-phase solves in range`}
+          compare={
+            compareDecomposition
+              ? buildCountCompare(
+                  decomposition.sampleSize,
+                  compareDecomposition.sampleSize,
+                  decomposition.sampleSize,
+                  compareDecomposition.sampleSize,
+                  { baselineLabel: compareLabel },
+                )
+              : undefined
+          }
           icon={History}
         />
         <MetricCard
           label="Memo median"
           value={formatMs(decomposition.memoMedianMs)}
           hint="50th percentile memo time"
+          compare={
+            compareDecomposition
+              ? buildDurationCompare(
+                  decomposition.memoMedianMs,
+                  compareDecomposition.memoMedianMs,
+                  decomposition.sampleSize,
+                  compareDecomposition.sampleSize,
+                  { baselineLabel: compareLabel, lowerIsBetter: true },
+                )
+              : undefined
+          }
           icon={Brain}
         />
         <MetricCard
@@ -205,6 +282,17 @@ export function SolvesSplitsSubtab({ solves, mode }: SolvesSubtabProps) {
             decomposition.memoP90Ms === null
               ? p90Hint
               : "90th percentile memo time"
+          }
+          compare={
+            compareDecomposition
+              ? buildDurationCompare(
+                  decomposition.memoP90Ms,
+                  compareDecomposition.memoP90Ms,
+                  decomposition.sampleSize,
+                  compareDecomposition.sampleSize,
+                  { baselineLabel: compareLabel, lowerIsBetter: true },
+                )
+              : undefined
           }
           icon={Clock3}
         />
@@ -221,6 +309,17 @@ export function SolvesSplitsSubtab({ solves, mode }: SolvesSubtabProps) {
               ? "Needs ≥ 2 splits"
               : "Memo σ / mean"
           }
+          compare={
+            compareDecomposition
+              ? buildRateCompare(
+                  decomposition.memoCv,
+                  compareDecomposition.memoCv,
+                  decomposition.sampleSize,
+                  compareDecomposition.sampleSize,
+                  { baselineLabel: compareLabel, lowerIsBetter: true },
+                )
+              : undefined
+          }
           icon={TrendingUp}
         />
       </div>
@@ -230,6 +329,17 @@ export function SolvesSplitsSubtab({ solves, mode }: SolvesSubtabProps) {
           label="Execution median"
           value={formatMs(decomposition.execMedianMs)}
           hint="50th percentile execution time"
+          compare={
+            compareDecomposition
+              ? buildDurationCompare(
+                  decomposition.execMedianMs,
+                  compareDecomposition.execMedianMs,
+                  decomposition.sampleSize,
+                  compareDecomposition.sampleSize,
+                  { baselineLabel: compareLabel, lowerIsBetter: true },
+                )
+              : undefined
+          }
           icon={Timer}
         />
         <MetricCard
@@ -241,6 +351,17 @@ export function SolvesSplitsSubtab({ solves, mode }: SolvesSubtabProps) {
             decomposition.execP90Ms === null
               ? p90Hint
               : "90th percentile execution time"
+          }
+          compare={
+            compareDecomposition
+              ? buildDurationCompare(
+                  decomposition.execP90Ms,
+                  compareDecomposition.execP90Ms,
+                  decomposition.sampleSize,
+                  compareDecomposition.sampleSize,
+                  { baselineLabel: compareLabel, lowerIsBetter: true },
+                )
+              : undefined
           }
           icon={Clock3}
         />
@@ -257,12 +378,34 @@ export function SolvesSplitsSubtab({ solves, mode }: SolvesSubtabProps) {
               ? "Needs ≥ 2 splits"
               : "Execution σ / mean"
           }
+          compare={
+            compareDecomposition
+              ? buildRateCompare(
+                  decomposition.execCv,
+                  compareDecomposition.execCv,
+                  decomposition.sampleSize,
+                  compareDecomposition.sampleSize,
+                  { baselineLabel: compareLabel, lowerIsBetter: true },
+                )
+              : undefined
+          }
           icon={TrendingUp}
         />
         <MetricCard
           label="Memo share median"
           value={formatPercent(decomposition.memoShareMedian, 1)}
           hint="Share of split time memorizing"
+          compare={
+            compareDecomposition
+              ? buildRateCompare(
+                  decomposition.memoShareMedian,
+                  compareDecomposition.memoShareMedian,
+                  decomposition.sampleSize,
+                  compareDecomposition.sampleSize,
+                  { baselineLabel: compareLabel },
+                )
+              : undefined
+          }
           icon={Brain}
         />
       </div>
@@ -314,13 +457,28 @@ export function SolvesSplitsSubtab({ solves, mode }: SolvesSubtabProps) {
       <div className="grid gap-4 xl:grid-cols-2">
         <ChartCard
           title="Memo share trend"
-          description="Share of captured split time spent memorizing across multi-phase solves."
-          sampleCount={shareTrend.length}
+          description={
+            compareShareTrend
+              ? `Share of captured split time vs ${compareLabel ?? "Baseline"} (nA=${shareTrend.length} vs nB=${compareShareTrend.length}).`
+              : "Share of captured split time spent memorizing across multi-phase solves."
+          }
+          sampleCount={compareShareTrend ? undefined : shareTrend.length}
+          action={
+            compareShareTrend ? (
+              <Badge tone="neutral" className="tabular-nums">
+                nA={shareTrend.length} vs nB={compareShareTrend.length}
+              </Badge>
+            ) : undefined
+          }
           tableData={shareTable}
           minSample={{ actual: shareTrend.length, required: 1 }}
           minSampleHref="/timer"
         >
-          <TimerMemoShareChart points={shareTrend} />
+          <TimerMemoShareChart
+            points={shareTrend}
+            comparePoints={compareShareTrend ?? undefined}
+            compareLabel={compareLabel}
+          />
         </ChartCard>
 
         <ChartCard

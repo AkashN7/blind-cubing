@@ -147,6 +147,12 @@ function FilterChip({
             <div
               role="menu"
               aria-label={`${chip.keyLabel} options`}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  onToggle();
+                }
+              }}
               className="absolute left-0 z-40 mt-1 max-h-64 w-56 overflow-y-auto rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md"
             >
               {chip.options.map((option) => (
@@ -243,12 +249,15 @@ export function StatsFiltersBar({
 
   const handleCompareTarget = (value: string) => {
     if (value === "collection") {
+      const fallbackSessionId =
+        sessions.find((session) => session.id !== filters.sessionId)?.id ??
+        sessions[0]?.id;
       update({
         compareEnabled: true,
         compareMode: "previous",
         compareStart: undefined,
         compareEnd: undefined,
-        compareSessionId: filters.compareSessionId ?? sessions[0]?.id,
+        compareSessionId: filters.compareSessionId ?? fallbackSessionId,
       });
       return;
     }

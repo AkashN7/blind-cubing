@@ -371,6 +371,29 @@ export function MemoDirectionsSubtab({
           title="Accuracy scatter"
           description="Each point is one ordered pair. Points away from the diagonal have a direction advantage."
           sampleCount={asymmetry.length}
+          tableData={{
+            columns: [
+              { header: "Pair", accessor: (row) => row.pairId },
+              {
+                header: "Pair → Word",
+                accessor: (row) => formatMemoPercent(row.pairToWord.typedAccuracy),
+              },
+              {
+                header: "Word → Pair",
+                accessor: (row) => formatMemoPercent(row.wordToPair.typedAccuracy),
+              },
+              {
+                header: "Accuracy gap",
+                accessor: (row) => formatSignedPoints(row.accuracyGapPoints),
+              },
+              {
+                header: "Typed n",
+                accessor: (row) =>
+                  String(row.pairToWord.typedAttempts + row.wordToPair.typedAttempts),
+              },
+            ],
+            rows: asymmetry,
+          }}
         >
           {asymmetry.length > 0 ? (
             <MemoDirectionAsymmetryScatter rows={asymmetry} />

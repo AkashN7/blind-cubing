@@ -82,12 +82,16 @@ export function AlgWeakSpotsSubtab({
         ),
     [performanceRows],
   );
-  const scatterRows = performanceRows.filter(
-    (row) =>
-      row.attempts > 0 &&
-      row.hintRate !== null &&
-      row.medianMs !== null &&
-      Number.isFinite(row.medianMs),
+  const scatterRows = useMemo(
+    () =>
+      performanceRows.filter(
+        (row) =>
+          row.attempts > 0 &&
+          row.hintRate !== null &&
+          row.medianMs !== null &&
+          Number.isFinite(row.medianMs),
+      ),
+    [performanceRows],
   );
   const scoredRows = useMemo(
     () =>
@@ -354,6 +358,15 @@ export function AlgWeakSpotsSubtab({
           title="Hint rate vs median time"
           description="Each algorithm plotted by hint rate and median attempt time. The top-right quadrant is slower than median and relies on hints more often."
           sampleCount={scatterRows.length}
+          tableData={{
+            columns: [
+              { header: "Target", accessor: (row) => row.algorithm.target },
+              { header: "Hint rate", accessor: (row) => formatAlgPercent(row.hintRate) },
+              { header: "Median time", accessor: (row) => formatAlgMs(row.medianMs) },
+              { header: "Attempts", accessor: (row) => formatCount(row.attempts) },
+            ],
+            rows: scatterRows,
+          }}
         >
           {scatterRows.length > 0 ? (
             <AlgorithmHintLatencyScatterChart rows={performanceRows} />

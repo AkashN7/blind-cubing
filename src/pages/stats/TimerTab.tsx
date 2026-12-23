@@ -113,7 +113,27 @@ export function TimerTab({
     [mode, rangeSolves],
   );
 
-  if (data.timerSolves.length === 0) {
+  const compareRangeSolves = useMemo(() => {
+    if (data.compareData) return data.compareData.timerSolves;
+    if (data.compareWindow) {
+      return filterByRange(data.timerSolves, data.compareWindow, now);
+    }
+    return undefined;
+  }, [data.compareData, data.compareWindow, data.timerSolves, now]);
+
+  const compareSolves = useMemo(() => {
+    if (!compareRangeSolves) return undefined;
+    return mode === "all"
+      ? compareRangeSolves
+      : compareRangeSolves.filter(
+          (solve) => classifyTimerMode(solve) === mode,
+        );
+  }, [compareRangeSolves, mode]);
+
+  if (
+    data.timerSolves.length === 0 &&
+    (!compareRangeSolves || compareRangeSolves.length === 0)
+  ) {
     return (
       <ChartCard
         title="No timer solves yet"
@@ -132,6 +152,8 @@ export function TimerTab({
   const subtabProps = {
     data,
     solves: modeSolves,
+    compareSolves,
+    compareLabel: data.compareData?.label ?? "Baseline",
     mode,
     range,
     now,

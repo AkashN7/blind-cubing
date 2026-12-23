@@ -1,7 +1,7 @@
 import type { MemoReviewEvent, MemoTrainingMode } from "@/db/database";
 import type { SpeffzLetter } from "@/lib/cube/speffz";
 import type { StatsFilterState } from "@/lib/stats/global-filters";
-import type { StatsRange } from "@/lib/stats/time-range";
+import type { StatsRange, TimeWindow } from "@/lib/stats/time-range";
 import { formatPercent } from "@/lib/stats/format";
 import { formatDuration } from "@/lib/timer/solve-stats";
 import type { StatsData } from "../stats-data";
@@ -126,4 +126,10 @@ export interface MemoSubtabProps {
   rangeGlobalEvents: MemoReviewEvent[];
   /** Reset-filtered events for both directions, without the date range. */
   allGlobalEvents: MemoReviewEvent[];
+  /** Reset- and window-filtered comparison events for the active direction. */
+  compareDirectionEvents?: MemoReviewEvent[];
+  /** Reset- and window-filtered comparison events for both directions. */
+  compareGlobalEvents?: MemoReviewEvent[];
+  compareWindow?: TimeWindow | null;
+  compareLabel?: string;
 }

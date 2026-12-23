@@ -144,6 +144,41 @@ export function MemoTab({
 
   const allGlobalEvents = globalBaseEvents;
 
+  const compareGlobalEvents = useMemo(() => {
+    if (data.compareData) {
+      return applyGlobalMemoReviewFilters(
+        data.compareData.memoReviews,
+        {
+          ...activeFilters,
+          memoMode: undefined,
+          includePreReset: true,
+        },
+        { pairs: data.memoPairs },
+      );
+    }
+    if (data.compareWindow) {
+      return filterByRange(globalBaseEvents, data.compareWindow, now);
+    }
+    return undefined;
+  }, [
+    activeFilters,
+    data.compareData,
+    data.compareWindow,
+    data.memoPairs,
+    globalBaseEvents,
+    now,
+  ]);
+
+  const compareDirectionEvents = useMemo(() => {
+    if (!compareGlobalEvents) return undefined;
+    return filterMemoEventsByResetEpoch(
+      compareGlobalEvents,
+      data.memoPairs,
+      direction,
+      includePreReset,
+    );
+  }, [compareGlobalEvents, data.memoPairs, direction, includePreReset]);
+
   const subtabProps: MemoSubtabProps = {
     data,
     direction,
@@ -160,6 +195,10 @@ export function MemoTab({
     rangeDirectionEvents,
     rangeGlobalEvents,
     allGlobalEvents,
+    compareDirectionEvents,
+    compareGlobalEvents,
+    compareWindow: data.compareData?.window ?? data.compareWindow ?? null,
+    compareLabel: data.compareData?.label ?? "Baseline",
   };
 
   return (

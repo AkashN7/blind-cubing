@@ -10,6 +10,8 @@ export type SolvesMode = "all" | "single" | "multi";
 export interface SolvesSubtabProps {
   data: StatsData;
   solves: Solve[];
+  compareSolves?: Solve[];
+  compareLabel?: string;
   mode: SolvesMode;
   range: StatsRange;
   now: number;

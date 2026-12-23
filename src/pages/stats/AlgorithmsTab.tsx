@@ -119,6 +119,30 @@ export function AlgorithmsTab({
     [data.algorithmAttempts, effectiveRange, now],
   );
 
+  const compareAttempts = useMemo(() => {
+    const source = data.compareData
+      ? data.compareData.algorithmAttempts
+      : data.compareWindow
+        ? filterByRange(data.algorithmAttempts, data.compareWindow, now)
+        : null;
+    if (!source) return undefined;
+    return applyGlobalSolveFilters(
+      source,
+      {
+        ...activeFilters,
+        subsetId: undefined,
+      },
+      { algorithms: data.algorithms },
+    );
+  }, [
+    activeFilters,
+    data.algorithmAttempts,
+    data.algorithms,
+    data.compareData,
+    data.compareWindow,
+    now,
+  ]);
+
   if (data.algorithms.length === 0 && data.algorithmAttempts.length === 0) {
     return (
       <ChartCard
@@ -148,6 +172,8 @@ export function AlgorithmsTab({
     algorithms: filteredAlgorithms,
     attempts: filteredAttempts,
     rawAttempts,
+    compareAttempts,
+    compareLabel: data.compareData?.label ?? "Baseline",
     sessions: data.sessions,
   };
 

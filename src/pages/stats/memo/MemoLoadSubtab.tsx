@@ -9,10 +9,12 @@ import { formatPercent } from "@/lib/stats/format";
 import {
   buildMemoCoverage,
   buildMemoDueForecast,
+  buildMemoRetentionTrend,
   buildMemoStatusBreakdown,
   summarizeMemoSnapshot,
 } from "@/lib/stats/memo-analytics";
 import { cn } from "@/lib/utils";
+import { buildCountCompare, buildRateCompare } from "../compare-helpers";
 import {
   ChartCard,
   EmptyStateWithTrainerLink,
@@ -21,7 +23,7 @@ import {
 } from "../StatsUi";
 import { MemoStatusList } from "../StatsCharts";
 import { MemoDueForecastChart } from "./MemoCharts";
-import type { MemoSubtabProps } from "./memo-shared";
+import { formatMemoPercent, type MemoSubtabProps } from "./memo-shared";
 
 const FORECAST_HORIZONS = [7, 14, 30] as const;
 type ForecastHorizon = (typeof FORECAST_HORIZONS)[number];
@@ -49,11 +51,16 @@ function LoadStat({
 export function MemoLoadSubtab({
   data,
   direction,
+  range,
   now,
   cornerBuffer,
   edgeBuffer,
   includePreReset,
   allDirectionEvents,
+  rangeDirectionEvents,
+  compareDirectionEvents,
+  compareWindow,
+  compareLabel,
 }: MemoSubtabProps) {
   const [horizon, setHorizon] = useState<ForecastHorizon>(14);
 
@@ -86,6 +93,37 @@ export function MemoLoadSubtab({
         includePreReset,
       ),
     [allDirectionEvents, data.memoPairs, direction, horizon, includePreReset, now],
+  );
+  const periodSummary = useMemo(
+    () =>
+      compareDirectionEvents
+        ? buildMemoRetentionTrend(
+            rangeDirectionEvents,
+            data.primaryWindow ?? range,
+            now,
+            direction,
+          ).summary
+        : null,
+    [
+      compareDirectionEvents,
+      data.primaryWindow,
+      direction,
+      now,
+      range,
+      rangeDirectionEvents,
+    ],
+  );
+  const compareSummary = useMemo(
+    () =>
+      compareDirectionEvents
+        ? buildMemoRetentionTrend(
+            compareDirectionEvents,
+            compareWindow ?? data.primaryWindow ?? range,
+            now,
+            direction,
+          ).summary
+        : null,
+    [compareDirectionEvents, compareWindow, data.primaryWindow, direction, now, range],
   );
 
   const neverReviewed = Math.max(0, snapshot.total - snapshot.reviewed);
@@ -167,6 +205,47 @@ export function MemoLoadSubtab({
           hint={`${snapshot.reviewed} of ${snapshot.total} reviewed`}
         />
       </div>
+
+      {periodSummary && compareSummary && (
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <MetricCard
+            label="Reviews in period"
+            value={String(periodSummary.totalAttempts)}
+            compare={buildCountCompare(
+              periodSummary.totalAttempts,
+              compareSummary.totalAttempts,
+              periodSummary.totalAttempts,
+              compareSummary.totalAttempts,
+              { baselineLabel: compareLabel },
+            )}
+            icon={CalendarClock}
+          />
+          <MetricCard
+            label="Typed-only accuracy"
+            value={formatMemoPercent(periodSummary.typedOnlyAccuracy)}
+            compare={buildRateCompare(
+              periodSummary.typedOnlyAccuracy,
+              compareSummary.typedOnlyAccuracy,
+              periodSummary.typedAttempts,
+              compareSummary.typedAttempts,
+              { baselineLabel: compareLabel },
+            )}
+            icon={Brain}
+          />
+          <MetricCard
+            label="All-review accuracy"
+            value={formatMemoPercent(periodSummary.allReviewAccuracy)}
+            compare={buildRateCompare(
+              periodSummary.allReviewAccuracy,
+              compareSummary.allReviewAccuracy,
+              periodSummary.totalAttempts,
+              compareSummary.totalAttempts,
+              { baselineLabel: compareLabel },
+            )}
+            icon={Gauge}
+          />
+        </div>
+      )}
 
       <div className="grid gap-4 xl:grid-cols-3">
         <ChartCard
