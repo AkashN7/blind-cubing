@@ -1,4 +1,4 @@
-import { Activity, Layers3, LoaderCircle } from "lucide-react";
+import { LoaderCircle } from "lucide-react";
 import { useMemo } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { Card, CardContent } from "@/components/ui/card";
@@ -20,33 +20,14 @@ import {
   resolveTimeWindow,
 } from "@/lib/stats/time-range";
 import { AlgorithmsTab } from "./AlgorithmsTab";
+import { CubieTab } from "./CubieTab";
 import { MemoTab } from "./MemoTab";
 import { OverviewTab } from "./OverviewTab";
+import { ScrambleTab } from "./ScrambleTab";
 import { StatsHeader } from "./StatsHeader";
 import { DataHealthBanner } from "./StatsUi";
 import { TimerTab } from "./TimerTab";
 import type { StatsCompareData, StatsData } from "./stats-data";
-
-function StatsPlaceholderTab({
-  title,
-  description,
-  icon: Icon,
-}: {
-  title: string;
-  description: string;
-  icon: typeof Activity;
-}) {
-  return (
-    <Card>
-      <CardContent className="flex min-h-40 flex-col items-center justify-center gap-2 p-6 text-center text-sm text-muted-foreground">
-        <Icon className="size-5" />
-        <p className="font-medium text-foreground">{title}</p>
-        <p className="font-medium text-foreground">Collecting data</p>
-        <p className="max-w-md text-xs">{description}</p>
-      </CardContent>
-    </Card>
-  );
-}
 
 export function StatsPage() {
   const [searchParams] = useSearchParams();
@@ -282,17 +263,21 @@ export function StatsPage() {
               />
             </TabsContent>
             <TabsContent value="scramble" className="mt-0 focus-visible:outline-none">
-              <StatsPlaceholderTab
-                title="Scramble"
-                description="Scramble verification accuracy, error types, and per-buffer breakdowns will appear here as attempts are recorded."
-                icon={Activity}
+              <ScrambleTab
+                data={data}
+                range={filters.range}
+                now={now}
+                filters={filters}
+                onUpdateFilters={updateFilters}
               />
             </TabsContent>
             <TabsContent value="cubie" className="mt-0 focus-visible:outline-none">
-              <StatsPlaceholderTab
-                title="Cubie"
-                description="Per-letter accuracy, latency, and confusion patterns will appear here as cubie attempts are recorded."
-                icon={Layers3}
+              <CubieTab
+                data={data}
+                range={filters.range}
+                now={now}
+                filters={filters}
+                onUpdateFilters={updateFilters}
               />
             </TabsContent>
           </>

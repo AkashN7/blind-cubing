@@ -386,6 +386,7 @@ export function ChartCard<T = unknown>({
   sampleCount,
   minSample,
   minSampleHref,
+  minSampleActionLabel = "Open timer",
   defaultView = "chart",
 }: {
   title: string;
@@ -397,6 +398,7 @@ export function ChartCard<T = unknown>({
   sampleCount?: number;
   minSample?: { actual: number; required: number };
   minSampleHref?: string;
+  minSampleActionLabel?: string;
   defaultView?: "chart" | "table";
 }) {
   const [view, setView] = useState<"chart" | "table">(defaultView);
@@ -438,7 +440,7 @@ export function ChartCard<T = unknown>({
             </p>
             {minSampleHref && (
               <Button asChild variant="outline" size="sm" className="mt-2">
-                <Link to={minSampleHref}>Open timer</Link>
+                <Link to={minSampleHref}>{minSampleActionLabel}</Link>
               </Button>
             )}
           </div>

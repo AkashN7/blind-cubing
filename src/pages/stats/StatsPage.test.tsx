@@ -298,21 +298,25 @@ describe("StatsPage", () => {
     ).toBeNull();
   });
 
-  it("renders Scramble and Cubie placeholder tabs", async () => {
+  it("renders Scramble and Cubie empty states with trainer links", async () => {
     const user = userEvent.setup();
     renderStatsPage();
 
     await user.click(screen.getByRole("tab", { name: "Scramble" }));
-    expect(await screen.findByText("Collecting data")).toBeTruthy();
+    expect(await screen.findByText("No scramble attempts yet")).toBeTruthy();
     expect(
-      screen.getByText(/Scramble verification accuracy/),
-    ).toBeTruthy();
+      screen
+        .getByRole("link", { name: "Open scramble trainer" })
+        .getAttribute("href"),
+    ).toBe("/scramble-trainer");
 
     await user.click(screen.getByRole("tab", { name: "Cubie" }));
-    expect(await screen.findByText("Collecting data")).toBeTruthy();
+    expect(await screen.findByText("No cubie checks yet")).toBeTruthy();
     expect(
-      screen.getByText(/Per-letter accuracy, latency/),
-    ).toBeTruthy();
+      screen
+        .getByRole("link", { name: "Open cubie trainer" })
+        .getAttribute("href"),
+    ).toBe("/cubie-trainer");
   });
 
   it("switches memo analytics between training directions and keeps the overview combined", async () => {
