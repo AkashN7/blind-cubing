@@ -1,4 +1,4 @@
-import type { BldMethod, Solve } from "@/db/database";
+import type { BldMethod, ScrambleAttempt, Solve } from "@/db/database";
 import {
   DEFAULT_PARITY_EDGE_SWAP,
   buildExpectedLettersFromScramble,
@@ -104,6 +104,29 @@ export async function analyzeScrambleComplexity(
 export interface AnalyzeSolvesComplexityBatchOptions {
   chunkSize?: number;
   onProgress?: (done: number, total: number) => void;
+  signal?: AbortSignal;
+}
+
+function yieldToNextChunk(signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  if (!signal) {
+    return new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
+  }
+
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutId);
+      signal.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timeoutId = setTimeout(finish, 0);
+    signal.addEventListener("abort", finish, { once: true });
+  });
 }
 
 export async function analyzeSolvesComplexityBatch(
@@ -120,29 +143,121 @@ export async function analyzeSolvesComplexityBatch(
       ? Math.max(1, Math.floor(options.chunkSize as number))
       : DEFAULT_CHUNK_SIZE;
   const results = new Map<number, ScrambleComplexityMetrics>();
+  const signal = options.signal;
 
   for (let index = 0; index < eligible.length; index += chunkSize) {
+    if (signal?.aborted) break;
     const chunk = eligible.slice(index, index + chunkSize);
     const metrics = await Promise.all(
-      chunk.map((solve) =>
-        analyzeScrambleComplexity(
-          solve.scramble as string,
-          context.method,
-          context.buffers,
-        ),
-      ),
+      chunk.map(async (solve) => {
+        try {
+          return await analyzeScrambleComplexity(
+            solve.scramble as string,
+            context.method,
+            context.buffers,
+          );
+        } catch {
+          return null;
+        }
+      }),
     );
+    if (signal?.aborted) break;
     chunk.forEach((solve, chunkIndex) => {
-      results.set(solve.id as number, metrics[chunkIndex]);
+      const result = metrics[chunkIndex];
+      if (result) {
+        results.set(solve.id as number, result);
+      }
     });
     options.onProgress?.(Math.min(index + chunk.length, total), total);
 
     if (index + chunkSize < eligible.length) {
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      await yieldToNextChunk(signal);
     }
   }
 
   return results;
+}
+
+function dayKey(timestamp: number): string {
+  const date = new Date(timestamp);
+  return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+}
+
+function pearsonCorrelation(
+  xs: readonly number[],
+  ys: readonly number[],
+): number | null {
+  if (xs.length !== ys.length || xs.length < 3) return null;
+  const meanX = xs.reduce((sum, value) => sum + value, 0) / xs.length;
+  const meanY = ys.reduce((sum, value) => sum + value, 0) / ys.length;
+  let numerator = 0;
+  let sumX2 = 0;
+  let sumY2 = 0;
+  for (let index = 0; index < xs.length; index += 1) {
+    const dx = xs[index] - meanX;
+    const dy = ys[index] - meanY;
+    numerator += dx * dy;
+    sumX2 += dx * dx;
+    sumY2 += dy * dy;
+  }
+  if (sumX2 === 0 || sumY2 === 0) return null;
+  return Math.max(
+    -1,
+    Math.min(1, numerator / Math.sqrt(sumX2 * sumY2)),
+  );
+}
+
+export interface ScrambleTrainerCorrelationSummary {
+  sampleDays: number;
+  timerTimePerTargetMs: number | null;
+  scrambleAccuracy: number | null;
+  correlation: number | null;
+}
+
+export function summarizeScrambleTrainerCorrelation(
+  series: readonly ScrambleAdjustedSeriesPoint[],
+  attempts: readonly ScrambleAttempt[],
+): ScrambleTrainerCorrelationSummary {
+  const timerByDay = new Map<string, number[]>();
+  for (const point of series) {
+    if (point.timePerTargetMs === null) continue;
+    const key = dayKey(point.timestamp);
+    const values = timerByDay.get(key) ?? [];
+    values.push(point.timePerTargetMs);
+    timerByDay.set(key, values);
+  }
+
+  const attemptByDay = new Map<string, { valid: number; total: number }>();
+  for (const attempt of attempts) {
+    const key = dayKey(attempt.timestamp);
+    const day = attemptByDay.get(key) ?? { valid: 0, total: 0 };
+    day.total += 1;
+    if (attempt.valid) day.valid += 1;
+    attemptByDay.set(key, day);
+  }
+
+  const timePerTarget: number[] = [];
+  const scrambleAccuracy: number[] = [];
+  for (const [key, times] of timerByDay) {
+    const day = attemptByDay.get(key);
+    if (!day || day.total === 0) continue;
+    const dailyTime = times.reduce((sum, value) => sum + value, 0) / times.length;
+    timePerTarget.push(dailyTime);
+    scrambleAccuracy.push(day.valid / day.total);
+  }
+
+  const validAttempts = attempts.filter((attempt) => attempt.valid).length;
+  const validSeries = series
+    .map((point) => point.timePerTargetMs)
+    .filter((value): value is number => value !== null);
+
+  return {
+    sampleDays: timePerTarget.length,
+    timerTimePerTargetMs: median(validSeries),
+    scrambleAccuracy:
+      attempts.length > 0 ? validAttempts / attempts.length : null,
+    correlation: pearsonCorrelation(timePerTarget, scrambleAccuracy),
+  };
 }
 
 export interface ScrambleAdjustedSeriesPoint {

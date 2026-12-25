@@ -22,7 +22,9 @@ import type {
   MemoExecScatterPoint,
   SittingWarmUpPoint,
   TimerAttemptPoint,
+  TimerCompetitionPoint,
 } from "@/lib/stats/timer-analytics";
+import type { ScrambleAdjustedSeriesPoint } from "@/lib/stats/scramble-complexity";
 import { formatPercent } from "@/lib/stats/format";
 import { formatDuration } from "@/lib/timer/solve-stats";
 import { cn } from "@/lib/utils";
@@ -97,17 +99,24 @@ function percentFormatter(value: unknown): string {
 export function TimerProgressionChart({
   points,
   visibleAverages,
+  comparePoints,
+  compareLabel = "Baseline",
 }: {
   points: TimerAttemptPoint[];
   visibleAverages: ReadonlySet<TimerProgressionAverage>;
+  comparePoints?: TimerAttemptPoint[];
+  compareLabel?: string;
 }) {
-  const data = points.map((point) => ({
+  const hasCompare = Boolean(comparePoints && comparePoints.length > 0);
+  const data = points.map((point, index) => ({
     ...point,
     bandBase: point.rollingP25Ms,
     bandSize:
       point.rollingP25Ms !== null && point.rollingP75Ms !== null
         ? Math.max(0, point.rollingP75Ms - point.rollingP25Ms)
         : null,
+    baselineRollingMedianMs:
+      comparePoints?.[index]?.rollingMedianMs ?? null,
   }));
   const singlePbPoints = points.filter(
     (point) => point.isSinglePb && point.timeMs !== null,
@@ -185,6 +194,19 @@ export function TimerProgressionChart({
           connectNulls={false}
           isAnimationActive={false}
         />
+        {hasCompare && (
+          <Line
+            type="monotone"
+            dataKey="baselineRollingMedianMs"
+            name={`${compareLabel} median`}
+            stroke="var(--muted-foreground)"
+            strokeWidth={1.5}
+            strokeDasharray="4 4"
+            dot={false}
+            connectNulls={false}
+            isAnimationActive={false}
+          />
+        )}
         {TIMER_PROGRESSION_AVERAGES.filter((key) =>
           visibleAverages.has(key),
         ).map((key) => (
@@ -295,13 +317,111 @@ export interface TimerDnfTrendPoint {
   dnfRate: number;
 }
 
-export function TimerDnfRateTrendChart({
+export function ScrambleComplexityProgressionChart({
   points,
 }: {
-  points: TimerDnfTrendPoint[];
+  points: ScrambleAdjustedSeriesPoint[];
+}) {
+  const data = points.map((point, index) => ({
+    index: index + 1,
+    timePerTargetMs: point.timePerTargetMs,
+    bucket: point.bucket,
+    totalTargets: point.totalTargets,
+  }));
+
+  return (
+    <ChartFrame label="Time per target progression by scramble complexity">
+      <LineChart
+        data={data}
+        margin={{ top: 8, right: 8, left: -12, bottom: 0 }}
+      >
+        <CartesianGrid vertical={false} stroke={GRID_STROKE} />
+        <XAxis dataKey="index" tick={AXIS_TICK} minTickGap={20} />
+        <YAxis
+          tick={AXIS_TICK}
+          tickFormatter={durationFormatter}
+          width={54}
+        />
+        <Tooltip
+          contentStyle={TOOLTIP_STYLE}
+          itemStyle={TOOLTIP_ITEM_STYLE}
+          labelStyle={TOOLTIP_LABEL_STYLE}
+          formatter={durationFormatter}
+          labelFormatter={(label) => `Solve ${label}`}
+        />
+        <Line
+          type="monotone"
+          dataKey="timePerTargetMs"
+          name="Time per target"
+          stroke="var(--chart-2)"
+          strokeWidth={2}
+          dot={{ r: 2 }}
+          connectNulls={false}
+          isAnimationActive={false}
+        />
+      </LineChart>
+    </ChartFrame>
+  );
+}
+
+export function TimerCompetitionRollingChart({
+  points,
+}: {
+  points: TimerCompetitionPoint[];
 }) {
   return (
-    <ChartFrame label="Rolling DNF rate over solve attempts">
+    <ChartFrame label="Rolling bo3 and mo3 competition series">
+      <LineChart
+        data={points}
+        margin={{ top: 8, right: 8, left: -12, bottom: 0 }}
+      >
+        <CartesianGrid vertical={false} stroke={GRID_STROKE} />
+        <XAxis dataKey="index" tick={AXIS_TICK} minTickGap={20} />
+        <YAxis
+          tick={AXIS_TICK}
+          tickFormatter={durationFormatter}
+          width={54}
+        />
+        <Tooltip
+          contentStyle={TOOLTIP_STYLE}
+          itemStyle={TOOLTIP_ITEM_STYLE}
+          labelStyle={TOOLTIP_LABEL_STYLE}
+          formatter={durationFormatter}
+          labelFormatter={(label) => `Solve ${label}`}
+        />
+        <Legend wrapperStyle={LEGEND_STYLE} />
+        <Line
+          type="monotone"
+          dataKey="bo3Ms"
+          name="Rolling bo3"
+          stroke="var(--chart-4)"
+          strokeWidth={2}
+          dot={false}
+          connectNulls={false}
+          isAnimationActive={false}
+        />
+        <Line
+          type="monotone"
+          dataKey="mo3Ms"
+          name="Rolling mo3"
+          stroke="var(--chart-2)"
+          strokeWidth={2}
+          dot={false}
+          connectNulls={false}
+          isAnimationActive={false}
+        />
+      </LineChart>
+    </ChartFrame>
+  );
+}
+
+export function TimerCleanRoundTrendChart({
+  points,
+}: {
+  points: TimerCompetitionPoint[];
+}) {
+  return (
+    <ChartFrame label="Clean-round probability trend over a rolling window">
       <LineChart
         data={points}
         margin={{ top: 8, right: 8, left: -12, bottom: 0 }}
@@ -323,6 +443,59 @@ export function TimerDnfRateTrendChart({
         />
         <Line
           type="monotone"
+          dataKey="cleanRoundProbability"
+          name="Clean-round probability"
+          stroke="var(--chart-3)"
+          strokeWidth={2}
+          dot={false}
+          isAnimationActive={false}
+        />
+      </LineChart>
+    </ChartFrame>
+  );
+}
+
+export function TimerDnfRateTrendChart({
+  points,
+  comparePoints,
+  compareLabel = "Baseline",
+}: {
+  points: TimerDnfTrendPoint[];
+  comparePoints?: TimerDnfTrendPoint[];
+  compareLabel?: string;
+}) {
+  const hasCompare = Boolean(comparePoints && comparePoints.length > 0);
+  const data = hasCompare
+    ? points.map((point, index) => ({
+        ...point,
+        baselineDnfRate: comparePoints?.[index]?.dnfRate ?? null,
+      }))
+    : points;
+
+  return (
+    <ChartFrame label="Rolling DNF rate over solve attempts">
+      <LineChart
+        data={data}
+        margin={{ top: 8, right: 8, left: -12, bottom: 0 }}
+      >
+        <CartesianGrid vertical={false} stroke={GRID_STROKE} />
+        <XAxis dataKey="index" tick={AXIS_TICK} minTickGap={20} />
+        <YAxis
+          domain={[0, 1]}
+          tick={AXIS_TICK}
+          tickFormatter={percentAxisFormatter}
+          width={40}
+        />
+        <Tooltip
+          contentStyle={TOOLTIP_STYLE}
+          itemStyle={TOOLTIP_ITEM_STYLE}
+          labelStyle={TOOLTIP_LABEL_STYLE}
+          formatter={percentFormatter}
+          labelFormatter={(label) => `Solve ${label}`}
+        />
+        {hasCompare && <Legend wrapperStyle={LEGEND_STYLE} />}
+        <Line
+          type="monotone"
           dataKey="dnfRate"
           name="Rolling DNF rate"
           stroke="var(--chart-4)"
@@ -330,6 +503,19 @@ export function TimerDnfRateTrendChart({
           dot={false}
           isAnimationActive={false}
         />
+        {hasCompare && (
+          <Line
+            type="monotone"
+            dataKey="baselineDnfRate"
+            name={`${compareLabel} DNF rate`}
+            stroke="var(--muted-foreground)"
+            strokeWidth={1.5}
+            strokeDasharray="4 4"
+            dot={false}
+            connectNulls={false}
+            isAnimationActive={false}
+          />
+        )}
       </LineChart>
     </ChartFrame>
   );
@@ -383,13 +569,25 @@ export interface TimerMemoSharePoint {
 
 export function TimerMemoShareChart({
   points,
+  comparePoints,
+  compareLabel = "Baseline",
 }: {
   points: TimerMemoSharePoint[];
+  comparePoints?: TimerMemoSharePoint[];
+  compareLabel?: string;
 }) {
+  const hasCompare = Boolean(comparePoints && comparePoints.length > 0);
+  const data = hasCompare
+    ? points.map((point, index) => ({
+        ...point,
+        baselineShare: comparePoints?.[index]?.share ?? null,
+      }))
+    : points;
+
   return (
     <ChartFrame label="Memo share trend over multi-phase split solves">
       <LineChart
-        data={points}
+        data={data}
         margin={{ top: 8, right: 8, left: -12, bottom: 0 }}
       >
         <CartesianGrid vertical={false} stroke={GRID_STROKE} />
@@ -407,6 +605,7 @@ export function TimerMemoShareChart({
           formatter={percentFormatter}
           labelFormatter={(label) => `Split ${label}`}
         />
+        {hasCompare && <Legend wrapperStyle={LEGEND_STYLE} />}
         <Line
           type="monotone"
           dataKey="share"
@@ -416,6 +615,19 @@ export function TimerMemoShareChart({
           dot={false}
           isAnimationActive={false}
         />
+        {hasCompare && (
+          <Line
+            type="monotone"
+            dataKey="baselineShare"
+            name={`${compareLabel} share`}
+            stroke="var(--muted-foreground)"
+            strokeWidth={1.5}
+            strokeDasharray="4 4"
+            dot={false}
+            connectNulls={false}
+            isAnimationActive={false}
+          />
+        )}
       </LineChart>
     </ChartFrame>
   );

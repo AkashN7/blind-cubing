@@ -120,6 +120,20 @@ export function StatsDataTable<TData>({
           clickable
             ? (event) => {
                 if (event.target !== event.currentTarget) return;
+                if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                  event.preventDefault();
+                  const sibling =
+                    event.key === "ArrowDown"
+                      ? event.currentTarget.nextElementSibling
+                      : event.currentTarget.previousElementSibling;
+                  if (
+                    sibling instanceof HTMLElement &&
+                    sibling.hasAttribute("data-row-index")
+                  ) {
+                    sibling.focus();
+                  }
+                  return;
+                }
                 if (event.key === "Enter" || event.key === " ") {
                   event.preventDefault();
                   onRowClick?.(row.original);
@@ -190,10 +204,19 @@ export function StatsDataTable<TData>({
               <tr key={headerGroup.id}>
                 {headerGroup.headers.map((header) => {
                   const size = header.column.columnDef.size;
+                  const sorted = header.column.getIsSorted();
+                  const ariaSort = header.column.getCanSort()
+                    ? sorted === "asc"
+                      ? "ascending"
+                      : sorted === "desc"
+                        ? "descending"
+                        : "none"
+                    : undefined;
                   return (
                     <th
                       key={header.id}
                       scope="col"
+                      aria-sort={ariaSort}
                       style={{
                         width: size ? `${size}px` : undefined,
                         maxWidth: size ? `${size}px` : undefined,

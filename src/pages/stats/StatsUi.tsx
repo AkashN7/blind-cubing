@@ -57,6 +57,17 @@ export type MetricTooltipKey = keyof typeof METRIC_TOOLTIPS;
 
 export type MetricDeltaFormat = "percent" | "pp" | "count";
 
+export interface MetricCompare {
+  baselineValue: string;
+  baselineLabel?: string;
+  deltaText?: string;
+  deltaNumeric?: number | null;
+  deltaThreshold?: number;
+  lowerIsBetter?: boolean;
+  currentN?: number;
+  baselineN?: number;
+}
+
 function formatMetricDelta(
   delta: number,
   format: MetricDeltaFormat,
@@ -80,6 +91,7 @@ export function MetricCard({
   deltaLabel,
   deltaFormat = "percent",
   sampleCount,
+  compare,
   tooltip,
   metricKey,
   lowerIsBetter = false,
@@ -92,28 +104,49 @@ export function MetricCard({
   deltaLabel?: string;
   deltaFormat?: MetricDeltaFormat;
   sampleCount?: number;
+  compare?: MetricCompare | null;
   tooltip?: string;
   metricKey?: MetricTooltipKey;
   lowerIsBetter?: boolean;
   icon?: LucideIcon;
 }) {
-  const hasDelta = delta !== null && delta !== undefined && Number.isFinite(delta);
-  const flatThreshold = deltaFormat === "pp" ? 0.05 : 0.5;
-  const isFlat = !hasDelta || Math.abs(delta) < flatThreshold;
+  const compareDelta = compare?.deltaNumeric;
+  const useCompareDelta =
+    compare !== null &&
+    compare !== undefined &&
+    compareDelta !== null &&
+    compareDelta !== undefined &&
+    Number.isFinite(compareDelta);
+  const activeDelta = useCompareDelta ? compareDelta : delta;
+  const activeLowerIsBetter = useCompareDelta
+    ? (compare.lowerIsBetter ?? lowerIsBetter)
+    : lowerIsBetter;
+  const hasDelta =
+    activeDelta !== null &&
+    activeDelta !== undefined &&
+    Number.isFinite(activeDelta);
+  const flatThreshold = useCompareDelta
+    ? (compare.deltaThreshold ?? 0.0001)
+    : deltaFormat === "pp"
+      ? 0.05
+      : 0.5;
+  const isFlat = !hasDelta || Math.abs(activeDelta) < flatThreshold;
   const improving = hasDelta
     ? isFlat
       ? null
-      : lowerIsBetter
-        ? delta < 0
-        : delta > 0
+      : activeLowerIsBetter
+        ? activeDelta < 0
+        : activeDelta > 0
     : null;
   const DeltaIcon =
     !hasDelta || isFlat
       ? ArrowRight
-      : delta > 0
+      : activeDelta > 0
         ? ArrowUpRight
         : ArrowDownRight;
   const tooltipText = tooltip ?? (metricKey ? METRIC_TOOLTIPS[metricKey] : undefined);
+  const hasCompareCounts =
+    compare?.currentN !== undefined && compare?.baselineN !== undefined;
 
   return (
     <Card className="min-w-0 h-full">
@@ -152,27 +185,81 @@ export function MetricCard({
           </div>
         </div>
         <div className="mt-2 flex min-h-4 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-          {hasDelta && (
-            <span
-              className={cn(
-                "inline-flex items-center gap-0.5 font-medium",
-                improving === true && "text-emerald-600 dark:text-emerald-400",
-                improving === false && "text-rose-600 dark:text-rose-400",
+          {compare ? (
+            <>
+              {(hasDelta || compare.deltaText) && (
+                <span
+                  className={cn(
+                    "inline-flex items-center gap-0.5 font-medium tabular-nums",
+                    improving === true && "text-emerald-600 dark:text-emerald-400",
+                    improving === false && "text-rose-600 dark:text-rose-400",
+                  )}
+                >
+                  <DeltaIcon className="size-3" aria-hidden="true" />
+                  <span>
+                    {compare.deltaText ??
+                      (hasDelta ? formatMetricDelta(activeDelta, deltaFormat) : "--")}
+                  </span>
+                  <span className="sr-only">
+                    {improving === true
+                      ? " (improved)"
+                      : improving === false
+                        ? " (worsened)"
+                        : " (unchanged)"}
+                  </span>
+                </span>
               )}
-            >
-              <DeltaIcon className="size-3" />
-              {formatMetricDelta(delta, deltaFormat)}
-            </span>
-          )}
-          {sampleCount !== undefined && (
-            <Badge tone="neutral" className="px-1.5 py-0 text-[10px] tabular-nums">
-              n={formatCount(sampleCount)}
-            </Badge>
-          )}
-          {(deltaLabel || hint) && (
-            <span className="truncate" title={deltaLabel ?? hint}>
-              {deltaLabel ?? hint}
-            </span>
+              <span
+                className="truncate tabular-nums"
+                title={compare.baselineLabel ?? `Baseline ${compare.baselineValue}`}
+              >
+                vs {compare.baselineValue}
+              </span>
+              {hasCompareCounts ? (
+                <Badge tone="neutral" className="px-1.5 py-0 text-[10px] tabular-nums">
+                  nA={formatCount(compare.currentN as number)} vs nB=
+                  {formatCount(compare.baselineN as number)}
+                </Badge>
+              ) : (
+                sampleCount !== undefined && (
+                  <Badge tone="neutral" className="px-1.5 py-0 text-[10px] tabular-nums">
+                    n={formatCount(sampleCount)}
+                  </Badge>
+                )
+              )}
+            </>
+          ) : (
+            <>
+              {hasDelta && (
+                <span
+                  className={cn(
+                    "inline-flex items-center gap-0.5 font-medium",
+                    improving === true && "text-emerald-600 dark:text-emerald-400",
+                    improving === false && "text-rose-600 dark:text-rose-400",
+                  )}
+                >
+                  <DeltaIcon className="size-3" aria-hidden="true" />
+                  <span>{formatMetricDelta(activeDelta, deltaFormat)}</span>
+                  <span className="sr-only">
+                    {improving === true
+                      ? " (improved)"
+                      : improving === false
+                        ? " (worsened)"
+                        : " (unchanged)"}
+                  </span>
+                </span>
+              )}
+              {sampleCount !== undefined && (
+                <Badge tone="neutral" className="px-1.5 py-0 text-[10px] tabular-nums">
+                  n={formatCount(sampleCount)}
+                </Badge>
+              )}
+              {(deltaLabel || hint) && (
+                <span className="truncate" title={deltaLabel ?? hint}>
+                  {deltaLabel ?? hint}
+                </span>
+              )}
+            </>
           )}
         </div>
       </CardContent>
@@ -299,6 +386,7 @@ export function ChartCard<T = unknown>({
   sampleCount,
   minSample,
   minSampleHref,
+  minSampleActionLabel = "Open timer",
   defaultView = "chart",
 }: {
   title: string;
@@ -310,6 +398,7 @@ export function ChartCard<T = unknown>({
   sampleCount?: number;
   minSample?: { actual: number; required: number };
   minSampleHref?: string;
+  minSampleActionLabel?: string;
   defaultView?: "chart" | "table";
 }) {
   const [view, setView] = useState<"chart" | "table">(defaultView);
@@ -351,7 +440,7 @@ export function ChartCard<T = unknown>({
             </p>
             {minSampleHref && (
               <Button asChild variant="outline" size="sm" className="mt-2">
-                <Link to={minSampleHref}>Open timer</Link>
+                <Link to={minSampleHref}>{minSampleActionLabel}</Link>
               </Button>
             )}
           </div>

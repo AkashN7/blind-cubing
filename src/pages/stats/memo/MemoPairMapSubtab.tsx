@@ -144,11 +144,17 @@ export function MemoPairMapSubtab({
   );
 
   const allCells = useMemo(() => matrix.cells.flat(), [matrix.cells]);
-  const totalAttempts = allCells.reduce((sum, cell) => sum + cell.attempts, 0);
-  const maxAttempts = Math.max(1, ...allCells.map((cell) => cell.attempts));
-  const maxLatency = Math.max(
-    1,
-    ...allCells.map((cell) => cell.medianElapsedMs ?? 0),
+  const totalAttempts = useMemo(
+    () => allCells.reduce((sum, cell) => sum + cell.attempts, 0),
+    [allCells],
+  );
+  const maxAttempts = useMemo(
+    () => Math.max(1, ...allCells.map((cell) => cell.attempts)),
+    [allCells],
+  );
+  const maxLatency = useMemo(
+    () => Math.max(1, ...allCells.map((cell) => cell.medianElapsedMs ?? 0)),
+    [allCells],
   );
   const selectedPairId = activeFilters.pairId;
 
@@ -312,7 +318,7 @@ export function MemoPairMapSubtab({
                           "z-10 ring-2 ring-primary ring-offset-1 ring-offset-background",
                       )}
                     >
-                      {cell.sameLetter ? "N/A" : ""}
+                      {cell.sameLetter ? "N/A" : cell.dueNow ? "!" : ""}
                       {cell.dueNow && !cell.sameLetter && (
                         <span
                           aria-hidden="true"

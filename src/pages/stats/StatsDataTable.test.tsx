@@ -233,4 +233,59 @@ describe("StatsDataTable", () => {
     fireEvent.keyDown(row, { key: "Enter" });
     expect(onRowClick).toHaveBeenCalledWith(sampleRows[0]);
   });
+
+  it("exposes aria-sort on sortable headers and supports arrow/space row navigation", async () => {
+    const user = userEvent.setup();
+    const onRowClick = vi.fn();
+    render(
+      <StatsDataTable
+        data={sampleRows}
+        columns={columns}
+        onRowClick={onRowClick}
+      />,
+    );
+
+    const valueHeader = screen.getByRole("columnheader", { name: "Value" });
+    expect(valueHeader.getAttribute("aria-sort")).toBe("none");
+
+    await user.click(screen.getByRole("button", { name: "Value" }));
+    expect(valueHeader.getAttribute("aria-sort")).toBe("descending");
+
+    await user.click(screen.getByRole("button", { name: "Value" }));
+    expect(valueHeader.getAttribute("aria-sort")).toBe("ascending");
+
+    const rows = Array.from(
+      document.querySelectorAll<HTMLTableRowElement>("tbody tr[data-row-index]"),
+    );
+    expect(rows).toHaveLength(3);
+    rows[0].focus();
+    fireEvent.keyDown(rows[0], { key: "ArrowDown" });
+    expect(document.activeElement).toBe(rows[1]);
+
+    fireEvent.keyDown(rows[1], { key: " " });
+    expect(onRowClick).toHaveBeenCalledWith(sampleRows[2]);
+
+    fireEvent.keyDown(rows[1], { key: "ArrowUp" });
+    expect(document.activeElement).toBe(rows[0]);
+  });
+
+  it("virtualizes 5,000+ rows smoothly with only visible rows mounted", () => {
+    mockTableSize();
+    const rows5k: TestRow[] = Array.from({ length: 5_200 }, (_, index) => ({
+      id: `row-${index}`,
+      name: `Row ${index}`,
+      value: index,
+    }));
+
+    const { container } = render(
+      <StatsDataTable data={rows5k} columns={columns} />,
+    );
+
+    const renderedRows = container.querySelectorAll(
+      "tbody tr[data-row-index]",
+    ).length;
+    expect(renderedRows).toBeGreaterThan(0);
+    expect(renderedRows).toBeLessThan(60);
+    expect(screen.getByText("5200 entries")).toBeTruthy();
+  });
 });

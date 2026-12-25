@@ -19,6 +19,7 @@ import {
 import { formatDuration } from "@/lib/timer/solve-stats";
 import { cn } from "@/lib/utils";
 import { TimerSolveDetailsDialog } from "@/pages/timer/TimerSolveDetailsDialog";
+import { buildCountCompare, buildRateCompare } from "../compare-helpers";
 import { ChartCard, EmptyStateWithTrainerLink, MetricCard } from "../StatsUi";
 import { StatsDataTable } from "../StatsDataTable";
 import {
@@ -28,7 +29,38 @@ import {
   type SolvesSubtabProps,
 } from "./solves-shared";
 
-export function SolvesLogSubtab({ data, solves }: SolvesSubtabProps) {
+function summarizeSolveCoverage(solves: readonly Solve[]) {
+  let singleCount = 0;
+  let multiCount = 0;
+  let capturedSplitCount = 0;
+  let dnfCount = 0;
+
+  for (const solve of solves) {
+    if (classifyTimerMode(solve) === "single") {
+      singleCount += 1;
+    } else {
+      multiCount += 1;
+      if (hasCapturedSplit(solve)) capturedSplitCount += 1;
+    }
+    if (solve.penalty === "DNF") dnfCount += 1;
+  }
+
+  return {
+    singleCount,
+    multiCount,
+    capturedSplitCount,
+    missingSplits: multiCount - capturedSplitCount,
+    dnfCount,
+    dnfRate: solves.length > 0 ? dnfCount / solves.length : null,
+  };
+}
+
+export function SolvesLogSubtab({
+  data,
+  solves,
+  compareSolves,
+  compareLabel,
+}: SolvesSubtabProps) {
   const [solveFilters, setSolveFilters] = useState<ActiveFilter[]>([]);
   const [selectedSolve, setSelectedSolve] = useState<Solve | null>(null);
 
@@ -41,31 +73,11 @@ export function SolvesLogSubtab({ data, solves }: SolvesSubtabProps) {
     [rows, solveFilters],
   );
 
-  const coverage = useMemo(() => {
-    let singleCount = 0;
-    let multiCount = 0;
-    let capturedSplitCount = 0;
-    let dnfCount = 0;
-
-    for (const solve of solves) {
-      if (classifyTimerMode(solve) === "single") {
-        singleCount += 1;
-      } else {
-        multiCount += 1;
-        if (hasCapturedSplit(solve)) capturedSplitCount += 1;
-      }
-      if (solve.penalty === "DNF") dnfCount += 1;
-    }
-
-    return {
-      singleCount,
-      multiCount,
-      capturedSplitCount,
-      missingSplits: multiCount - capturedSplitCount,
-      dnfCount,
-      dnfRate: solves.length > 0 ? dnfCount / solves.length : null,
-    };
-  }, [solves]);
+  const coverage = useMemo(() => summarizeSolveCoverage(solves), [solves]);
+  const compareCoverage = useMemo(
+    () => (compareSolves ? summarizeSolveCoverage(compareSolves) : null),
+    [compareSolves],
+  );
 
   const solveColumns = useMemo<ColumnDef<TimerSolveRow, unknown>[]>(
     () => [
@@ -182,7 +194,7 @@ export function SolvesLogSubtab({ data, solves }: SolvesSubtabProps) {
     [],
   );
 
-  if (solves.length === 0) {
+  if (solves.length === 0 && (!compareSolves || compareSolves.length === 0)) {
     return (
       <ChartCard
         title="No solves in this range"
@@ -206,24 +218,68 @@ export function SolvesLogSubtab({ data, solves }: SolvesSubtabProps) {
           value={String(coverage.singleCount)}
           icon={Activity}
           hint="Timer solves without memo / execution splits"
+          compare={
+            compareCoverage && compareSolves
+              ? buildCountCompare(
+                  coverage.singleCount,
+                  compareCoverage.singleCount,
+                  solves.length,
+                  compareSolves.length,
+                  { baselineLabel: compareLabel },
+                )
+              : undefined
+          }
         />
         <MetricCard
           label="Multi-phase solves"
           value={String(coverage.multiCount)}
           icon={History}
           hint={`${coverage.capturedSplitCount} with captured memo + execution splits`}
+          compare={
+            compareCoverage && compareSolves
+              ? buildCountCompare(
+                  coverage.multiCount,
+                  compareCoverage.multiCount,
+                  solves.length,
+                  compareSolves.length,
+                  { baselineLabel: compareLabel },
+                )
+              : undefined
+          }
         />
         <MetricCard
           label="Missing splits"
           value={String(coverage.missingSplits)}
           icon={Clock3}
           hint="Multi-phase solves without both split times"
+          compare={
+            compareCoverage && compareSolves
+              ? buildCountCompare(
+                  coverage.missingSplits,
+                  compareCoverage.missingSplits,
+                  coverage.multiCount,
+                  compareCoverage.multiCount,
+                  { baselineLabel: compareLabel, lowerIsBetter: true },
+                )
+              : undefined
+          }
         />
         <MetricCard
           label="DNF rate"
           value={formatPercent(coverage.dnfRate, 1)}
           sampleCount={solves.length}
           hint={`${coverage.dnfCount} DNF of ${solves.length} solves`}
+          compare={
+            compareCoverage && compareSolves
+              ? buildRateCompare(
+                  coverage.dnfRate,
+                  compareCoverage.dnfRate,
+                  solves.length,
+                  compareSolves.length,
+                  { baselineLabel: compareLabel, lowerIsBetter: true },
+                )
+              : undefined
+          }
         />
       </div>
 

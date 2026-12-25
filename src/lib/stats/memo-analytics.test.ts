@@ -16,6 +16,7 @@ import {
   buildMemoMostMissed,
   buildMemoPairMatrix,
   buildMemoPairRows,
+  buildMemoRetentionCurve,
   buildMemoRetentionTrend,
   buildMemoReviewRows,
   buildMemoStatusBreakdown,
@@ -24,6 +25,7 @@ import {
   findMostImprovedPairs,
   memoReviewSourceLabel,
   rankWeakMemoPairs,
+  summarizeMemoConfusion,
   summarizeMemoLatencyAndEfficiency,
   summarizeMemoReviews,
   summarizeMemoSnapshot,
@@ -1225,6 +1227,258 @@ describe("memo analytics extensions", () => {
       pairExists: false,
       source: "reveal",
       correct: false,
+    });
+  });
+});
+
+describe("advanced memo analytics", () => {
+  it("adds Wilson confidence intervals only to sufficient retention buckets", () => {
+    const events: MemoReviewEvent[] = [];
+    let id = 1;
+    for (let index = 0; index < 30; index += 1) {
+      events.push(
+        review(id++, "AB", now - index * 60_000, index < 27, "pair-to-word", "typed", {
+          intervalBefore: 3,
+        }),
+      );
+    }
+    for (let index = 0; index < 30; index += 1) {
+      events.push(
+        review(id++, "AB", now - index * 60_000, index < 15, "pair-to-word", "typed", {
+          intervalBefore: 14,
+        }),
+      );
+    }
+    for (let index = 0; index < 10; index += 1) {
+      events.push(
+        review(id++, "AB", now - index * 60_000, true, "pair-to-word", "typed", {
+          intervalBefore: 0.5,
+        }),
+      );
+    }
+
+    const retention = buildRetentionByInterval(events, "pair-to-word");
+    const byKey = new Map(retention.buckets.map((bucket) => [bucket.key, bucket]));
+    const oneToSix = byKey.get("1-6d");
+    const sevenToTwenty = byKey.get("7-20d");
+    const twelveHour = byKey.get("lt1d");
+
+    expect(oneToSix?.sufficient).toBe(true);
+    expect(oneToSix?.accuracy).toBeCloseTo(0.9);
+    expect(oneToSix?.ciLow).not.toBeNull();
+    expect(oneToSix?.ciHigh).not.toBeNull();
+    expect(oneToSix?.ciLow ?? 1).toBeLessThan(0.9);
+    expect(oneToSix?.ciHigh ?? 0).toBeGreaterThan(0.9);
+    expect(oneToSix?.ciLow ?? -1).toBeGreaterThan(0.7);
+    expect(oneToSix?.ciHigh ?? 2).toBeLessThan(0.99);
+    expect(oneToSix?.meanIntervalDays).toBe(3);
+    expect(sevenToTwenty?.accuracy).toBeCloseTo(0.5);
+    expect(sevenToTwenty?.ciLow ?? 1).toBeLessThan(0.5);
+    expect(sevenToTwenty?.ciHigh ?? 0).toBeGreaterThan(0.5);
+    expect(sevenToTwenty?.meanIntervalDays).toBe(14);
+    expect(twelveHour).toMatchObject({
+      attempts: 10,
+      sufficient: false,
+      accuracy: null,
+      ciLow: null,
+      ciHigh: null,
+      meanIntervalDays: 0.5,
+    });
+  });
+
+  it("clamps Wilson intervals at 0 and 1 for perfect buckets", () => {
+    const events = Array.from({ length: 30 }, (_, index) =>
+      review(index + 1, "AB", now - index * 60_000, true, "pair-to-word", "typed", {
+        intervalBefore: 3,
+      }),
+    );
+    const allCorrect = buildRetentionByInterval(events, "pair-to-word");
+    const correctBucket = allCorrect.buckets.find(
+      (bucket) => bucket.key === "1-6d",
+    );
+    expect(correctBucket?.accuracy).toBe(1);
+    expect(correctBucket?.ciLow).not.toBeNull();
+    expect(correctBucket?.ciLow ?? 1).toBeLessThan(1);
+    expect(correctBucket?.ciLow ?? 0).toBeGreaterThan(0.8);
+    expect(correctBucket?.ciHigh).toBe(1);
+
+    const allWrong = buildRetentionByInterval(
+      events.map((event) => ({ ...event, correct: false })),
+      "pair-to-word",
+    );
+    const wrongBucket = allWrong.buckets.find(
+      (bucket) => bucket.key === "1-6d",
+    );
+    expect(wrongBucket?.accuracy).toBe(0);
+    expect(wrongBucket?.ciLow).toBe(0);
+    expect(wrongBucket?.ciHigh ?? 0).toBeGreaterThan(0);
+    expect(wrongBucket?.ciHigh ?? 1).toBeLessThan(0.2);
+  });
+
+  it("builds a retention curve, estimates half-life, and gates the late-review penalty", () => {
+    const events: MemoReviewEvent[] = [];
+    let id = 1;
+    for (let index = 0; index < 30; index += 1) {
+      events.push(
+        review(id++, "AB", now - index * 60_000, index < 27, "pair-to-word", "typed", {
+          intervalBefore: 3,
+          scheduledIntervalDays: 3,
+        }),
+      );
+    }
+    for (let index = 0; index < 30; index += 1) {
+      events.push(
+        review(id++, "AB", now - index * 60_000, index < 15, "pair-to-word", "typed", {
+          intervalBefore: 14,
+          scheduledIntervalDays: 14,
+        }),
+      );
+    }
+    for (let index = 0; index < 10; index += 1) {
+      events.push(
+        review(id++, "AB", now - index * 60_000, index < 2, "pair-to-word", "typed", {
+          intervalBefore: 21,
+          scheduledIntervalDays: 14,
+        }),
+      );
+    }
+
+    const curve = buildMemoRetentionCurve(events, "pair-to-word");
+
+    expect(curve.sufficientBucketCount).toBe(2);
+    expect(curve.points.map((point) => point.key)).toEqual([
+      "1-6d",
+      "7-20d",
+    ]);
+    expect(curve.points[0]).toMatchObject({
+      meanIntervalDays: 3,
+      accuracy: 0.9,
+    });
+    expect(curve.points[1]).toMatchObject({
+      meanIntervalDays: 14,
+      accuracy: 0.5,
+    });
+    expect(curve.points[0].ciLow).not.toBeNull();
+    expect(curve.points[0].ciHigh).not.toBeNull();
+    expect(curve.halfLifeDays).toBeCloseTo(12.97, 1);
+    expect(curve.onTimeReviewCount).toBe(60);
+    expect(curve.lateReviewCount).toBe(10);
+    expect(curve.onTimeAccuracy).toBeCloseTo(0.7);
+    expect(curve.lateAccuracy).toBeCloseTo(0.2);
+    expect(curve.lateReviewPenalty).toBeCloseTo(0.5);
+  });
+
+  it("guards half-life and late-review penalty when gate thresholds are not met", () => {
+    const onTimeOnly = Array.from({ length: 30 }, (_, index) =>
+      review(index + 1, "AB", now - index * 60_000, true, "pair-to-word", "typed", {
+        intervalBefore: 3,
+        scheduledIntervalDays: 3,
+      }),
+    );
+    const curve = buildMemoRetentionCurve(onTimeOnly, "pair-to-word");
+    expect(curve.sufficientBucketCount).toBe(1);
+    expect(curve.halfLifeDays).toBeNull();
+    expect(curve.lateAccuracy).toBeNull();
+    expect(curve.lateReviewPenalty).toBeNull();
+
+    const tooFewScheduled = Array.from({ length: 30 }, (_, index) =>
+      review(index + 1, "AB", now - index * 60_000, index < 27, "pair-to-word", "typed", {
+        intervalBefore: 3,
+        ...(index < 25
+          ? { scheduledIntervalDays: index < 20 ? 3 : 2 }
+          : {}),
+      }),
+    );
+    const gated = buildMemoRetentionCurve(tooFewScheduled, "pair-to-word");
+    expect(gated.points).toHaveLength(1);
+    expect(gated.onTimeAccuracy).not.toBeNull();
+    expect(gated.lateAccuracy).not.toBeNull();
+    expect(gated.lateReviewPenalty).toBeNull();
+  });
+
+  it("aggregates confused typed answers case-insensitively by direction", () => {
+    const pairs = [
+      pair("AB", { word: "Apple" }),
+      pair("BA", { word: "Banana" }),
+    ];
+    const events = [
+      review(1, "AB", now - 5000, false, "pair-to-word", "typed", {
+        wordSnapshot: "Apple",
+        answer: "Aple",
+      }),
+      review(2, "AB", now - 4000, false, "pair-to-word", "typed", {
+        wordSnapshot: "apple",
+        answer: "aple",
+      }),
+      review(3, "AB", now - 3000, false, "pair-to-word", "typed", {
+        answer: "Aple",
+      }),
+      review(4, "BA", now - 2000, false, "pair-to-word", "typed", {
+        answer: "Nana",
+      }),
+      review(5, "BA", now - 1500, false, "pair-to-word", "typed"),
+      review(6, "AB", now - 1000, true, "pair-to-word", "typed", {
+        answer: "Apple",
+      }),
+      review(7, "AB", now - 900, false, "pair-to-word", "reveal", {
+        answer: "Apple",
+      }),
+      review(8, " ab ", now - 800, false, "word-to-pair", "typed", {
+        answer: "AC",
+      }),
+    ];
+
+    const pairToWord = summarizeMemoConfusion(
+      events,
+      pairs,
+      "pair-to-word",
+    );
+    expect(pairToWord.typedCount).toBe(6);
+    expect(pairToWord.typedIncorrectCount).toBe(5);
+    expect(pairToWord.capturedAnswerCount).toBe(4);
+    expect(pairToWord.missingAnswerCount).toBe(1);
+    expect(pairToWord.totalConfusions).toBe(4);
+    expect(pairToWord.rows.map((row) => [row.expected, row.answer, row.count])).toEqual([
+      ["Apple", "Aple", 3],
+      ["Banana", "Nana", 1],
+    ]);
+    expect(pairToWord.rows[0]).toMatchObject({
+      mode: "pair-to-word",
+      share: 0.75,
+      latestTimestamp: now - 3000,
+    });
+
+    const limited = summarizeMemoConfusion(events, pairs, "pair-to-word", 1);
+    expect(limited.rows).toHaveLength(1);
+    expect(limited.rows[0].answer).toBe("Aple");
+
+    const wordToPair = summarizeMemoConfusion(events, pairs, "word-to-pair");
+    expect(wordToPair.typedIncorrectCount).toBe(1);
+    expect(wordToPair.rows[0]).toMatchObject({
+      mode: "word-to-pair",
+      expected: "AB",
+      answer: "AC",
+      count: 1,
+      share: 1,
+    });
+  });
+
+  it("reports missing captured answers instead of fabricating confusion rows", () => {
+    const events = [
+      review(1, "AB", now - 1000, false, "pair-to-word", "typed"),
+      review(2, "AB", now - 500, false, "pair-to-word", "typed", {
+        answer: "   ",
+      }),
+    ];
+    const summary = summarizeMemoConfusion(events, [pair("AB")], "pair-to-word");
+
+    expect(summary).toEqual({
+      typedCount: 2,
+      typedIncorrectCount: 2,
+      capturedAnswerCount: 0,
+      missingAnswerCount: 2,
+      totalConfusions: 0,
+      rows: [],
     });
   });
 });

@@ -43,6 +43,9 @@ export interface StatsQueryData {
   cubieAttempts: CubieAttempt[];
   subsets: TrainingSubset[];
   goals: Goal[];
+  compareSessionTimerSolves?: Solve[];
+  compareSessionAlgorithmAttempts?: Solve[];
+  compareSessionMemoReviews?: MemoReviewEvent[];
 }
 
 function enclosingWindow(
@@ -176,17 +179,18 @@ export function useStatsData(
       start: parsedFilters.customStart,
       end: parsedFilters.customEnd,
     });
-    const compareWindow = parsedFilters.compareEnabled
-      ? resolveCompareWindow(
-          primaryWindow,
-          parsedFilters.compareMode,
-          {
-            start: parsedFilters.compareStart,
-            end: parsedFilters.compareEnd,
-          },
-          now,
-        )
-      : null;
+    const compareWindow =
+      parsedFilters.compareEnabled && !parsedFilters.compareSessionId
+        ? resolveCompareWindow(
+            primaryWindow,
+            parsedFilters.compareMode,
+            {
+              start: parsedFilters.compareStart,
+              end: parsedFilters.compareEnd,
+            },
+            now,
+          )
+        : null;
     const raw = await fetchStatsDataForWindows(primaryWindow, compareWindow);
     const settings = { primaryMethod, cornerBuffer, edgeBuffer };
     const subsetItems = resolveSubsetItems(
@@ -221,6 +225,32 @@ export function useStatsData(
       parsedFilters,
     );
 
+    const compareSessionId =
+      parsedFilters.compareEnabled && parsedFilters.compareSessionId
+        ? parsedFilters.compareSessionId
+        : undefined;
+    const compareSessionTimerSolves = compareSessionId
+      ? applyGlobalSolveFilters(
+          raw.timerSolves,
+          { ...parsedFilters, sessionId: compareSessionId },
+          { algorithms, subsetItems },
+        )
+      : undefined;
+    const compareSessionAlgorithmAttempts = compareSessionId
+      ? applyGlobalSolveFilters(
+          raw.algorithmAttempts,
+          { ...parsedFilters, sessionId: compareSessionId },
+          { algorithms, subsetItems },
+        )
+      : undefined;
+    const compareSessionMemoReviews = compareSessionId
+      ? applyGlobalMemoReviewFilters(
+          raw.memoReviews,
+          { ...parsedFilters, sessionId: compareSessionId },
+          { pairs: raw.memoPairs },
+        )
+      : undefined;
+
     return {
       ...raw,
       algorithms,
@@ -229,6 +259,13 @@ export function useStatsData(
       memoReviews,
       scrambleAttempts,
       cubieAttempts,
+      ...(compareSessionId
+        ? {
+            compareSessionTimerSolves,
+            compareSessionAlgorithmAttempts,
+            compareSessionMemoReviews,
+          }
+        : {}),
     };
   }, [cornerBuffer, edgeBuffer, filtersKey, primaryMethod]);
 }

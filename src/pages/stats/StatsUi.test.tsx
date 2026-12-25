@@ -245,4 +245,29 @@ describe("StatsUi", () => {
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByText("Duplicate memo words")).toBeNull();
   });
+
+  it("renders MetricCard compare baseline values, deltas, sample counts, and screen-reader direction", () => {
+    render(
+      <MetricCard
+        label="Median time"
+        value="18.00s"
+        compare={{
+          baselineValue: "20.00s",
+          baselineLabel: "Previous period",
+          deltaText: "-2.00s (-10%)",
+          deltaNumeric: -2000,
+          deltaThreshold: 0.5,
+          lowerIsBetter: true,
+          currentN: 14,
+          baselineN: 11,
+        }}
+      />,
+    );
+
+    expect(screen.getByText("18.00s")).toBeTruthy();
+    expect(screen.getByText("-2.00s (-10%)")).toBeTruthy();
+    expect(screen.getByText("vs 20.00s")).toBeTruthy();
+    expect(screen.getByText("nA=14 vs nB=11")).toBeTruthy();
+    expect(screen.getByText("(improved)")).toBeTruthy();
+  });
 });

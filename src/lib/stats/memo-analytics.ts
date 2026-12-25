@@ -1201,6 +1201,9 @@ export interface MemoRetentionIntervalBucket {
   attempts: number;
   correct: number;
   accuracy: number | null;
+  ciLow: number | null;
+  ciHigh: number | null;
+  meanIntervalDays: number | null;
   sufficient: boolean;
   required: number;
 }
@@ -1231,6 +1234,30 @@ const RETENTION_BUCKETS: ReadonlyArray<{
   { key: "21d+", label: "21+ days (mature)", matches: (days) => days >= 21 },
 ];
 
+function wilsonConfidenceInterval(
+  correct: number,
+  total: number,
+): { low: number; high: number } | null {
+  if (total <= 0) return null;
+  const proportion = correct / total;
+  const z = 1.959963984540054;
+  const zSquared = z * z;
+  const denominator = 1 + zSquared / total;
+  const center =
+    (proportion + zSquared / (2 * total)) / denominator;
+  const margin =
+    (z *
+      Math.sqrt(
+        (proportion * (1 - proportion)) / total +
+          zSquared / (4 * total * total),
+      )) /
+    denominator;
+  return {
+    low: proportion <= 0 ? 0 : Math.max(0, center - margin),
+    high: proportion >= 1 ? 1 : Math.min(1, center + margin),
+  };
+}
+
 export function buildRetentionByInterval(
   events: readonly MemoReviewEvent[],
   mode: MemoTrainingMode,
@@ -1245,6 +1272,9 @@ export function buildRetentionByInterval(
     );
     const correct = bucketEvents.filter((event) => isCorrectMemoReview(event)).length;
     const sufficient = bucketEvents.length >= MIN_RETENTION_BUCKET_N;
+    const confidence = sufficient
+      ? wilsonConfidenceInterval(correct, bucketEvents.length)
+      : null;
 
     return {
       key: definition.key,
@@ -1252,6 +1282,11 @@ export function buildRetentionByInterval(
       attempts: bucketEvents.length,
       correct,
       accuracy: sufficient ? accuracy(correct, bucketEvents.length) : null,
+      ciLow: sufficient ? (confidence?.low ?? null) : null,
+      ciHigh: sufficient ? (confidence?.high ?? null) : null,
+      meanIntervalDays: average(
+        bucketEvents.map((event) => event.intervalBefore as number),
+      ),
       sufficient,
       required: MIN_RETENTION_BUCKET_N,
     } satisfies MemoRetentionIntervalBucket;
@@ -1261,6 +1296,232 @@ export function buildRetentionByInterval(
     capturedCount: captured.length,
     totalCount: filtered.length,
     buckets,
+  };
+}
+
+export interface MemoRetentionCurvePoint {
+  key: MemoRetentionBucketKey;
+  label: string;
+  meanIntervalDays: number;
+  attempts: number;
+  correct: number;
+  accuracy: number;
+  ciLow: number;
+  ciHigh: number;
+}
+
+export interface MemoRetentionCurveSummary {
+  points: MemoRetentionCurvePoint[];
+  sufficientBucketCount: number;
+  halfLifeDays: number | null;
+  onTimeAccuracy: number | null;
+  lateAccuracy: number | null;
+  onTimeReviewCount: number;
+  lateReviewCount: number;
+  lateReviewPenalty: number | null;
+}
+
+function estimateMemoryHalfLifeDays(
+  points: readonly MemoRetentionCurvePoint[],
+): number | null {
+  const fitPoints = points.filter(
+    (point) =>
+      point.accuracy > 0 &&
+      point.accuracy <= 1 &&
+      Number.isFinite(point.meanIntervalDays) &&
+      point.meanIntervalDays >= 0,
+  );
+  if (fitPoints.length < 2) return null;
+  const xs = fitPoints.map((point) => point.meanIntervalDays);
+  const ys = fitPoints.map((point) => Math.log(point.accuracy));
+  const xMin = Math.min(...xs);
+  const xMax = Math.max(...xs);
+  if (xMax - xMin <= 1e-9) return null;
+  const xMean = xs.reduce((sum, value) => sum + value, 0) / xs.length;
+  const yMean = ys.reduce((sum, value) => sum + value, 0) / ys.length;
+  let numerator = 0;
+  let denominator = 0;
+  for (let index = 0; index < xs.length; index += 1) {
+    const dx = xs[index] - xMean;
+    numerator += dx * (ys[index] - yMean);
+    denominator += dx * dx;
+  }
+  if (denominator <= 0) return null;
+  const slope = numerator / denominator;
+  if (!Number.isFinite(slope) || slope >= -1e-12) return null;
+  const halfLife = -Math.LN2 / slope;
+  return Number.isFinite(halfLife) && halfLife > 0 ? halfLife : null;
+}
+
+export function buildMemoRetentionCurve(
+  events: readonly MemoReviewEvent[],
+  mode: MemoTrainingMode,
+): MemoRetentionCurveSummary {
+  const retention = buildRetentionByInterval(events, mode);
+  const points: MemoRetentionCurvePoint[] = [];
+  for (const bucket of retention.buckets) {
+    if (
+      !bucket.sufficient ||
+      bucket.accuracy === null ||
+      bucket.ciLow === null ||
+      bucket.ciHigh === null ||
+      bucket.meanIntervalDays === null
+    ) {
+      continue;
+    }
+    points.push({
+      key: bucket.key,
+      label: bucket.label,
+      meanIntervalDays: bucket.meanIntervalDays,
+      attempts: bucket.attempts,
+      correct: bucket.correct,
+      accuracy: bucket.accuracy,
+      ciLow: bucket.ciLow,
+      ciHigh: bucket.ciHigh,
+    });
+  }
+
+  const scheduled = modeEvents(events, mode).filter(
+    (event) =>
+      isFiniteNumber(event.intervalBefore) &&
+      isFiniteNumber(event.scheduledIntervalDays),
+  );
+  const late = scheduled.filter(
+    (event) =>
+      (event.intervalBefore as number) - (event.scheduledIntervalDays as number) >
+      1e-9,
+  );
+  const onTime = scheduled.filter(
+    (event) =>
+      (event.intervalBefore as number) - (event.scheduledIntervalDays as number) <=
+      1e-9,
+  );
+  const lateCorrect = late.filter((event) => isCorrectMemoReview(event)).length;
+  const onTimeCorrect = onTime.filter((event) => isCorrectMemoReview(event)).length;
+  const lateAccuracy =
+    late.length > 0 ? accuracy(lateCorrect, late.length) : null;
+  const onTimeAccuracy =
+    onTime.length > 0 ? accuracy(onTimeCorrect, onTime.length) : null;
+  const lateReviewPenalty =
+    points.length > 0 &&
+    scheduled.length >= MIN_RETENTION_BUCKET_N &&
+    lateAccuracy !== null &&
+    onTimeAccuracy !== null
+      ? onTimeAccuracy - lateAccuracy
+      : null;
+
+  return {
+    points,
+    sufficientBucketCount: points.length,
+    halfLifeDays: estimateMemoryHalfLifeDays(points),
+    onTimeAccuracy,
+    lateAccuracy,
+    onTimeReviewCount: onTime.length,
+    lateReviewCount: late.length,
+    lateReviewPenalty,
+  };
+}
+
+export interface MemoConfusionRow {
+  mode: MemoTrainingMode;
+  expected: string;
+  answer: string;
+  count: number;
+  share: number;
+  latestTimestamp: number;
+}
+
+export interface MemoConfusionSummary {
+  typedCount: number;
+  typedIncorrectCount: number;
+  capturedAnswerCount: number;
+  missingAnswerCount: number;
+  totalConfusions: number;
+  rows: MemoConfusionRow[];
+}
+
+function resolveMemoConfusionExpected(
+  event: MemoReviewEvent,
+  pairById: ReadonlyMap<string, MemoPair>,
+): string {
+  const eventMode = memoReviewMode(event);
+  if (eventMode === "word-to-pair") {
+    return event.pairId.trim().toUpperCase();
+  }
+  const snapshot = event.wordSnapshot?.trim();
+  if (snapshot) return snapshot;
+  return pairById.get(event.pairId)?.word?.trim() ?? "";
+}
+
+export function summarizeMemoConfusion(
+  events: readonly MemoReviewEvent[],
+  pairs: readonly MemoPair[],
+  mode?: MemoTrainingMode,
+  limit = 8,
+): MemoConfusionSummary {
+  const filtered = modeEvents(events, mode);
+  const typed = filtered.filter((event) => event.source === "typed");
+  const typedIncorrect = typed.filter((event) => !isCorrectMemoReview(event));
+  const pairById = new Map(pairs.map((pair) => [pair.id, pair]));
+  const grouped = new Map<
+    string,
+    {
+      mode: MemoTrainingMode;
+      expected: string;
+      answer: string;
+      count: number;
+      latestTimestamp: number;
+    }
+  >();
+  let capturedAnswerCount = 0;
+  let totalConfusions = 0;
+
+  for (const event of typedIncorrect) {
+    const answer = event.answer?.trim();
+    if (!answer) continue;
+    capturedAnswerCount += 1;
+    const expected = resolveMemoConfusionExpected(event, pairById);
+    if (!expected) continue;
+    const eventMode = memoReviewMode(event);
+    const key = `${eventMode}|${expected.toLocaleLowerCase()}|${answer.toLocaleLowerCase()}`;
+    const existing = grouped.get(key);
+    if (existing) {
+      existing.count += 1;
+      existing.latestTimestamp = Math.max(existing.latestTimestamp, event.timestamp);
+    } else {
+      grouped.set(key, {
+        mode: eventMode,
+        expected,
+        answer,
+        count: 1,
+        latestTimestamp: event.timestamp,
+      });
+    }
+    totalConfusions += 1;
+  }
+
+  const maxRows = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 8;
+  const rows = Array.from(grouped.values())
+    .map((row) => ({
+      ...row,
+      share: totalConfusions > 0 ? row.count / totalConfusions : 0,
+    }))
+    .sort(
+      (left, right) =>
+        right.count - left.count ||
+        right.latestTimestamp - left.latestTimestamp ||
+        left.expected.localeCompare(right.expected) ||
+        left.answer.localeCompare(right.answer),
+    )
+    .slice(0, maxRows);
+
+  return {
+    typedCount: typed.length,
+    typedIncorrectCount: typedIncorrect.length,
+    capturedAnswerCount,
+    missingAnswerCount: typedIncorrect.length - capturedAnswerCount,
+    totalConfusions,
+    rows,
   };
 }
 

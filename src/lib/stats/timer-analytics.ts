@@ -1107,6 +1107,194 @@ function buildPbHistoryForKind(
   return records;
 }
 
+export const TIMER_COMPETITION_WINDOW = 20;
+export const TIMER_COMPETITION_SIMULATIONS = 2000;
+export const TIMER_COMPETITION_SEED = 0x5eed1234;
+
+export interface TimerCompetitionPoint {
+  index: number;
+  timestamp: number;
+  solveId?: number;
+  bo3Ms: number | null;
+  mo3Ms: number | null;
+  dnfRate: number;
+  cleanRoundProbability: number;
+}
+
+export function buildTimerCompetitionSeries(
+  solves: readonly Solve[],
+  mode?: TimerMode,
+  windowSize = TIMER_COMPETITION_WINDOW,
+): TimerCompetitionPoint[] {
+  const ordered = sortChronologically(filterByMode(solves, mode));
+  const effectiveTimes = ordered.map((solve) =>
+    applyPenaltyToTime(solve.totalTimeMs, solve.penalty),
+  );
+  const window = Number.isFinite(windowSize)
+    ? Math.max(1, Math.floor(windowSize))
+    : TIMER_COMPETITION_WINDOW;
+  const recentDnf: number[] = [];
+
+  return ordered.map((solve, index) => {
+    const prefix = effectiveTimes.slice(0, index + 1);
+    const lastThree = prefix.slice(-3);
+    const bo3Ms =
+      lastThree.length < 3
+        ? null
+        : finiteOrNull(
+            lastThree
+              .filter((value) => Number.isFinite(value) && value > 0)
+              .reduce<number | null>(
+                (best, value) => (best === null ? value : Math.min(best, value)),
+                null,
+              ),
+          );
+    const mo3Ms = finiteOrNull(calculateMeanOf3(prefix));
+
+    recentDnf.push(solve.penalty === "DNF" ? 1 : 0);
+    if (recentDnf.length > window) recentDnf.shift();
+    const dnfRate =
+      recentDnf.reduce((sum, value) => sum + value, 0) / recentDnf.length;
+
+    return {
+      index: index + 1,
+      timestamp: solve.timestamp,
+      solveId: solve.id,
+      bo3Ms,
+      mo3Ms,
+      dnfRate,
+      cleanRoundProbability: (1 - dnfRate) ** 3,
+    };
+  });
+}
+
+export interface TimerCompetitionBestTimePercentiles {
+  p10Ms: number | null;
+  p25Ms: number | null;
+  p50Ms: number | null;
+  p75Ms: number | null;
+  p90Ms: number | null;
+}
+
+export interface TimerCompetitionSimulationOptions {
+  mode?: TimerMode;
+  simulations?: number;
+  seed?: number;
+}
+
+export interface TimerCompetitionSimulation {
+  sampleSize: number;
+  validSampleSize: number;
+  dnfRate: number | null;
+  simulations: number;
+  seed: number;
+  successRate: number | null;
+  cleanRate: number | null;
+  meanBestMs: number | null;
+  bestTimePercentiles: TimerCompetitionBestTimePercentiles;
+}
+
+function createSeededRandom(seed: number): () => number {
+  let state = (Number.isFinite(seed) ? Math.trunc(seed) : TIMER_COMPETITION_SEED) >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let value = state;
+    value = Math.imul(value ^ (value >>> 15), value | 1);
+    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+    return ((value ^ (value >>> 14)) >>> 0) / 4_294_967_296;
+  };
+}
+
+export function simulateTimerCompetition(
+  solves: readonly Solve[],
+  options: TimerCompetitionSimulationOptions = {},
+): TimerCompetitionSimulation {
+  const ordered = sortChronologically(filterByMode(solves, options.mode));
+  const validTimes = validEffectiveTimes(ordered);
+  const dnfCount = ordered.length - validTimes.length;
+  const dnfRate = ordered.length > 0 ? dnfCount / ordered.length : null;
+  const simulations = Math.max(
+    1,
+    Math.min(
+      100_000,
+      Math.floor(
+        Number.isFinite(options.simulations)
+          ? (options.simulations as number)
+          : TIMER_COMPETITION_SIMULATIONS,
+      ),
+    ),
+  );
+  const seed = (options.seed ?? TIMER_COMPETITION_SEED) >>> 0;
+  const random = createSeededRandom(seed);
+
+  if (ordered.length === 0 || dnfRate === null) {
+    return {
+      sampleSize: ordered.length,
+      validSampleSize: validTimes.length,
+      dnfRate: null,
+      simulations,
+      seed,
+      successRate: null,
+      cleanRate: null,
+      meanBestMs: null,
+      bestTimePercentiles: {
+        p10Ms: null,
+        p25Ms: null,
+        p50Ms: null,
+        p75Ms: null,
+        p90Ms: null,
+      },
+    };
+  }
+
+  let successfulRounds = 0;
+  let cleanRounds = 0;
+  const bestTimes: number[] = [];
+
+  for (let simulation = 0; simulation < simulations; simulation += 1) {
+    let allValid = true;
+    let hasValid = false;
+    let bestMs: number | null = null;
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const isDnf =
+        validTimes.length === 0 ? true : random() < dnfRate;
+      if (isDnf) {
+        allValid = false;
+        continue;
+      }
+      const selected =
+        validTimes[Math.min(validTimes.length - 1, Math.floor(random() * validTimes.length))];
+      hasValid = true;
+      bestMs = bestMs === null ? selected : Math.min(bestMs, selected);
+    }
+
+    if (hasValid && bestMs !== null) {
+      successfulRounds += 1;
+      bestTimes.push(bestMs);
+    }
+    if (allValid) cleanRounds += 1;
+  }
+
+  return {
+    sampleSize: ordered.length,
+    validSampleSize: validTimes.length,
+    dnfRate,
+    simulations,
+    seed,
+    successRate: successfulRounds / simulations,
+    cleanRate: cleanRounds / simulations,
+    meanBestMs: average(bestTimes),
+    bestTimePercentiles: {
+      p10Ms: percentile(bestTimes, 10),
+      p25Ms: percentile(bestTimes, 25),
+      p50Ms: percentile(bestTimes, 50),
+      p75Ms: percentile(bestTimes, 75),
+      p90Ms: percentile(bestTimes, 90),
+    },
+  };
+}
+
 export function buildTimerMilestones(
   solves: readonly Solve[],
 ): TimerMilestones {

@@ -5,6 +5,7 @@ import {
   analyzeTimerTimeOfDay,
   buildTimerActivity,
   buildTimerAttemptSeries,
+  buildTimerCompetitionSeries,
   buildTimerDistribution,
   buildTimerMilestones,
   buildTimerSessionSummaries,
@@ -13,6 +14,7 @@ import {
   calculateTimerTrendPercent,
   classifyTimerMode,
   groupTimerSittings,
+  simulateTimerCompetition,
   summarizeMemoExecDecomposition,
   summarizeTimerMode,
   summarizeTimerRisk,
@@ -660,6 +662,206 @@ describe("timer analytics", () => {
       thresholdMs: 60_000,
       valueMs: 50_000,
       solveIndex: 101,
+    });
+  });
+});
+
+describe("timer competition analytics", () => {
+  it("builds rolling bo3, mo3, DNF rate, and clean-round probability", () => {
+    const solves = [
+      solve({ id: 4, timestamp: now + 3_000, totalTimeMs: 5_000, penalty: "+2" }),
+      solve({ id: 1, timestamp: now, totalTimeMs: 10_000 }),
+      solve({ id: 2, timestamp: now + 1_000, totalTimeMs: 20_000 }),
+      solve({ id: 3, timestamp: now + 2_000, totalTimeMs: 30_000 }),
+    ];
+
+    const series = buildTimerCompetitionSeries(solves);
+
+    expect(series.map((point) => point.index)).toEqual([1, 2, 3, 4]);
+    expect(series.map((point) => point.solveId)).toEqual([1, 2, 3, 4]);
+    expect(series[0]).toMatchObject({
+      bo3Ms: null,
+      mo3Ms: null,
+      dnfRate: 0,
+      cleanRoundProbability: 1,
+    });
+    expect(series[1]).toMatchObject({ bo3Ms: null, mo3Ms: null });
+    expect(series[2].bo3Ms).toBe(10_000);
+    expect(series[2].mo3Ms).toBe(20_000);
+    expect(series[3].bo3Ms).toBe(7_000);
+    expect(series[3].mo3Ms).toBeCloseTo((20_000 + 30_000 + 7_000) / 3);
+    expect(series[3].dnfRate).toBe(0);
+
+    const withDnf = buildTimerCompetitionSeries(
+      [
+        solve({ id: 1, timestamp: now, totalTimeMs: 30_000 }),
+        solve({ id: 2, timestamp: now + 1_000, totalTimeMs: 20_000 }),
+        solve({ id: 3, timestamp: now + 2_000, totalTimeMs: 10_000 }),
+        solve({ id: 4, timestamp: now + 3_000, totalTimeMs: 5_000, penalty: "DNF" }),
+        solve({ id: 5, timestamp: now + 4_000, totalTimeMs: 6_000, penalty: "DNF" }),
+        solve({ id: 6, timestamp: now + 5_000, totalTimeMs: 7_000, penalty: "DNF" }),
+      ],
+      undefined,
+      2,
+    );
+    expect(withDnf[2]).toMatchObject({ bo3Ms: 10_000, mo3Ms: 20_000 });
+    expect(withDnf[3]).toMatchObject({
+      bo3Ms: 10_000,
+      mo3Ms: null,
+      dnfRate: 0.5,
+      cleanRoundProbability: 0.125,
+    });
+    expect(withDnf[4]).toMatchObject({
+      bo3Ms: 10_000,
+      mo3Ms: null,
+      dnfRate: 1,
+      cleanRoundProbability: 0,
+    });
+    expect(withDnf[5]).toMatchObject({
+      bo3Ms: null,
+      mo3Ms: null,
+      dnfRate: 1,
+      cleanRoundProbability: 0,
+    });
+  });
+
+  it("filters competition series by timer mode and preserves window bounds", () => {
+    const solves = [
+      solve({ id: 1, timestamp: now, totalTimeMs: 10_000, timerMode: "single" }),
+      solve({
+        id: 2,
+        timestamp: now + 1_000,
+        totalTimeMs: 20_000,
+        timerMode: "multi",
+        memoTimeMs: 8_000,
+        execTimeMs: 12_000,
+      }),
+      solve({ id: 3, timestamp: now + 2_000, totalTimeMs: 5_000, penalty: "DNF", timerMode: "single" }),
+    ];
+
+    const singles = buildTimerCompetitionSeries(solves, "single", 1);
+    expect(singles).toHaveLength(2);
+    expect(singles[0]).toMatchObject({ solveId: 1, dnfRate: 0 });
+    expect(singles[1]).toMatchObject({
+      solveId: 3,
+      bo3Ms: null,
+      mo3Ms: null,
+      dnfRate: 1,
+      cleanRoundProbability: 0,
+    });
+  });
+
+  it("simulates seeded best-of-3 competition rounds deterministically", () => {
+    const solves = [
+      solve({ id: 1, timestamp: now, totalTimeMs: 15_000 }),
+      solve({ id: 2, timestamp: now + 1_000, totalTimeMs: 15_000 }),
+      solve({ id: 3, timestamp: now + 2_000, totalTimeMs: 15_000 }),
+    ];
+
+    const first = simulateTimerCompetition(solves, {
+      simulations: 200,
+      seed: 42,
+    });
+    const second = simulateTimerCompetition(solves, {
+      simulations: 200,
+      seed: 42,
+    });
+
+    expect(second).toEqual(first);
+    expect(first).toMatchObject({
+      sampleSize: 3,
+      validSampleSize: 3,
+      dnfRate: 0,
+      simulations: 200,
+      seed: 42,
+      successRate: 1,
+      cleanRate: 1,
+      meanBestMs: 15_000,
+    });
+    expect(first.bestTimePercentiles).toEqual({
+      p10Ms: 15_000,
+      p25Ms: 15_000,
+      p50Ms: 15_000,
+      p75Ms: 15_000,
+      p90Ms: 15_000,
+    });
+  });
+
+  it("samples empirical DNF rate and valid times for simulation outcomes", () => {
+    const solves = [
+      solve({ id: 1, timestamp: now, totalTimeMs: 10_000 }),
+      solve({ id: 2, timestamp: now + 1_000, totalTimeMs: 5_000, penalty: "DNF" }),
+    ];
+
+    const simulation = simulateTimerCompetition(solves, { simulations: 2000 });
+
+    expect(simulation.sampleSize).toBe(2);
+    expect(simulation.validSampleSize).toBe(1);
+    expect(simulation.dnfRate).toBe(0.5);
+    expect(simulation.successRate).not.toBeNull();
+    expect(simulation.cleanRate).not.toBeNull();
+    expect(simulation.successRate ?? 0).toBeCloseTo(7 / 8, 1);
+    expect(simulation.cleanRate ?? 0).toBeCloseTo(1 / 8, 1);
+    expect(simulation.successRate ?? 0).toBeGreaterThan(
+      simulation.cleanRate ?? 0,
+    );
+    expect(simulation.meanBestMs).toBe(10_000);
+    expect(simulation.bestTimePercentiles.p50Ms).toBe(10_000);
+    expect(simulation.bestTimePercentiles.p10Ms).toBe(10_000);
+    expect(simulation.bestTimePercentiles.p90Ms).toBe(10_000);
+  });
+
+  it("handles empty, all-DNF, and mode-filtered simulation inputs", () => {
+    const empty = simulateTimerCompetition([], { simulations: 50 });
+    expect(empty).toMatchObject({
+      sampleSize: 0,
+      validSampleSize: 0,
+      dnfRate: null,
+      simulations: 50,
+      successRate: null,
+      cleanRate: null,
+      meanBestMs: null,
+    });
+    expect(empty.bestTimePercentiles.p50Ms).toBeNull();
+
+    const allDnf = simulateTimerCompetition(
+      [
+        solve({ id: 1, timestamp: now, penalty: "DNF" }),
+        solve({ id: 2, timestamp: now + 1_000, penalty: "DNF" }),
+      ],
+      { simulations: 50 },
+    );
+    expect(allDnf).toMatchObject({
+      sampleSize: 2,
+      validSampleSize: 0,
+      dnfRate: 1,
+      successRate: 0,
+      cleanRate: 0,
+      meanBestMs: null,
+    });
+
+    const filtered = simulateTimerCompetition(
+      [
+        solve({ id: 1, timestamp: now, totalTimeMs: 12_000, timerMode: "single" }),
+        solve({
+          id: 2,
+          timestamp: now + 1_000,
+          totalTimeMs: 20_000,
+          penalty: "DNF",
+          timerMode: "multi",
+          memoTimeMs: 8_000,
+          execTimeMs: 12_000,
+        }),
+      ],
+      { mode: "single", simulations: 20 },
+    );
+    expect(filtered).toMatchObject({
+      sampleSize: 1,
+      validSampleSize: 1,
+      dnfRate: 0,
+      successRate: 1,
+      cleanRate: 1,
+      meanBestMs: 12_000,
     });
   });
 });

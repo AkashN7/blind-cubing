@@ -10,10 +10,16 @@ import {
   buildAlgorithmCoverageMatrix,
   buildAlgorithmStatusBreakdown,
   buildAlgorithmVerificationBreakdown,
+  summarizeAlgorithmAttemptsV2,
   summarizeAlgorithms,
 } from "@/lib/stats/algorithm-analytics";
 import { formatCount } from "@/lib/stats/format";
 import { cn } from "@/lib/utils";
+import {
+  buildCountCompare,
+  buildDurationCompare,
+  buildRateCompare,
+} from "../compare-helpers";
 import {
   Badge,
   ChartCard,
@@ -22,6 +28,7 @@ import {
 } from "../StatsUi";
 import {
   ALGORITHM_PIECE_LABELS,
+  formatAlgMs,
   formatAlgPercent,
   verificationTone,
   type AlgSubtabProps,
@@ -29,6 +36,9 @@ import {
 
 export function AlgCoverageSubtab({
   algorithms,
+  attempts,
+  compareAttempts,
+  compareLabel,
   primaryMethod,
   cornerBuffer,
   edgeBuffer,
@@ -36,6 +46,16 @@ export function AlgCoverageSubtab({
 }: AlgSubtabProps) {
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>(
     {},
+  );
+
+  const attemptSummary = useMemo(
+    () => (compareAttempts ? summarizeAlgorithmAttemptsV2(attempts) : null),
+    [attempts, compareAttempts],
+  );
+  const compareSummary = useMemo(
+    () =>
+      compareAttempts ? summarizeAlgorithmAttemptsV2(compareAttempts) : null,
+    [compareAttempts],
   );
 
   const snapshot = useMemo(
@@ -123,6 +143,63 @@ export function AlgCoverageSubtab({
           hint="Expected valid targets missing from the coverage matrix"
         />
       </div>
+
+      {attemptSummary && compareSummary && (
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <MetricCard
+            label="Attempts in period"
+            value={formatCount(attemptSummary.total)}
+            compare={buildCountCompare(
+              attemptSummary.total,
+              compareSummary.total,
+              attemptSummary.total,
+              compareSummary.total,
+              { baselineLabel: compareLabel },
+            )}
+          />
+          <MetricCard
+            label="Unassisted median"
+            value={formatAlgMs(attemptSummary.unassistedMedianMs)}
+            compare={buildDurationCompare(
+              attemptSummary.unassistedMedianMs,
+              compareSummary.unassistedMedianMs,
+              attemptSummary.unassistedCount,
+              compareSummary.unassistedCount,
+              { baselineLabel: compareLabel, lowerIsBetter: true },
+            )}
+          />
+          <MetricCard
+            label="Hint rate"
+            value={formatAlgPercent(attemptSummary.hintRate)}
+            compare={buildRateCompare(
+              attemptSummary.hintRate,
+              compareSummary.hintRate,
+              attemptSummary.total,
+              compareSummary.total,
+              { baselineLabel: compareLabel, lowerIsBetter: true },
+            )}
+          />
+          <MetricCard
+            label="True retention"
+            value={
+              attemptSummary.capturedOutcomeCount > 0
+                ? formatAlgPercent(attemptSummary.trueRetention)
+                : "--"
+            }
+            compare={buildRateCompare(
+              attemptSummary.capturedOutcomeCount > 0
+                ? attemptSummary.trueRetention
+                : null,
+              compareSummary.capturedOutcomeCount > 0
+                ? compareSummary.trueRetention
+                : null,
+              attemptSummary.capturedOutcomeCount,
+              compareSummary.capturedOutcomeCount,
+              { baselineLabel: compareLabel },
+            )}
+          />
+        </div>
+      )}
 
       <div className="grid gap-4 xl:grid-cols-2">
         <ChartCard

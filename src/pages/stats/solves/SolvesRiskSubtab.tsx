@@ -8,6 +8,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import { useMemo } from "react";
+import type { Solve } from "@/db/database";
 import { formatPercent } from "@/lib/stats/format";
 import { MIN_P99_N, MIN_PERCENTILES_N } from "@/lib/stats/sample-size";
 import {
@@ -16,6 +17,12 @@ import {
   type TimerDistributionBin,
 } from "@/lib/stats/timer-analytics";
 import {
+  buildCountCompare,
+  buildDurationCompare,
+  buildRateCompare,
+} from "../compare-helpers";
+import {
+  Badge,
   ChartCard,
   EmptyStateWithTrainerLink,
   METRIC_TOOLTIPS,
@@ -37,27 +44,44 @@ import {
 
 const DNF_TREND_WINDOW = 20;
 
-export function SolvesRiskSubtab({ solves }: SolvesSubtabProps) {
+function buildDnfTrendPoints(solves: readonly Solve[]): TimerDnfTrendPoint[] {
+  const ordered = [...solves].sort(
+    (left, right) =>
+      left.timestamp - right.timestamp || (left.id ?? 0) - (right.id ?? 0),
+  );
+  const recent: number[] = [];
+  return ordered.map((solve, index) => {
+    recent.push(solve.penalty === "DNF" ? 1 : 0);
+    if (recent.length > DNF_TREND_WINDOW) recent.shift();
+    const dnfRate =
+      recent.reduce((sum, value) => sum + value, 0) / recent.length;
+    return { index: index + 1, timestamp: solve.timestamp, dnfRate };
+  });
+}
+
+export function SolvesRiskSubtab({
+  solves,
+  compareSolves,
+  compareLabel,
+}: SolvesSubtabProps) {
   const risk = useMemo(() => summarizeTimerRisk(solves), [solves]);
   const distribution = useMemo(
     () => buildTimerDistribution(solves),
     [solves],
   );
+  const compareRisk = useMemo(
+    () => (compareSolves ? summarizeTimerRisk(compareSolves) : null),
+    [compareSolves],
+  );
 
-  const dnfTrend = useMemo<TimerDnfTrendPoint[]>(() => {
-    const ordered = [...solves].sort(
-      (left, right) =>
-        left.timestamp - right.timestamp || (left.id ?? 0) - (right.id ?? 0),
-    );
-    const recent: number[] = [];
-    return ordered.map((solve, index) => {
-      recent.push(solve.penalty === "DNF" ? 1 : 0);
-      if (recent.length > DNF_TREND_WINDOW) recent.shift();
-      const dnfRate =
-        recent.reduce((sum, value) => sum + value, 0) / recent.length;
-      return { index: index + 1, timestamp: solve.timestamp, dnfRate };
-    });
-  }, [solves]);
+  const dnfTrend = useMemo<TimerDnfTrendPoint[]>(
+    () => buildDnfTrendPoints(solves),
+    [solves],
+  );
+  const compareDnfTrend = useMemo<TimerDnfTrendPoint[] | null>(
+    () => (compareSolves ? buildDnfTrendPoints(compareSolves) : null),
+    [compareSolves],
+  );
 
   const percentileItems = useMemo<TimerPercentileStripItem[]>(
     () => [
@@ -151,22 +175,45 @@ export function SolvesRiskSubtab({ solves }: SolvesSubtabProps) {
       columns: [
         {
           header: "Solve",
-          accessor: (row: TimerDnfTrendPoint) => `#${row.index}`,
+          accessor: (
+            row: TimerDnfTrendPoint & { baselineDnfRate?: number | null },
+          ) => `#${row.index}`,
         },
         {
           header: "Date",
-          accessor: (row: TimerDnfTrendPoint) =>
-            formatDateShort(row.timestamp),
+          accessor: (
+            row: TimerDnfTrendPoint & { baselineDnfRate?: number | null },
+          ) => formatDateShort(row.timestamp),
         },
         {
           header: "Rolling DNF rate",
-          accessor: (row: TimerDnfTrendPoint) =>
-            formatPercent(row.dnfRate, 1),
+          accessor: (
+            row: TimerDnfTrendPoint & { baselineDnfRate?: number | null },
+          ) => formatPercent(row.dnfRate, 1),
         },
+        ...(compareDnfTrend
+          ? [
+              {
+                header: "Baseline DNF rate",
+                accessor: (
+                  row: TimerDnfTrendPoint & { baselineDnfRate?: number | null },
+                ) =>
+                  row.baselineDnfRate === null ||
+                  row.baselineDnfRate === undefined
+                    ? "--"
+                    : formatPercent(row.baselineDnfRate, 1),
+              },
+            ]
+          : []),
       ],
-      rows: dnfTrend,
+      rows: compareDnfTrend
+        ? dnfTrend.map((point, index) => ({
+            ...point,
+            baselineDnfRate: compareDnfTrend[index]?.dnfRate ?? null,
+          }))
+        : dnfTrend,
     }),
-    [dnfTrend],
+    [compareDnfTrend, dnfTrend],
   );
 
   const percentileSampleShort = risk.sampleSize < MIN_PERCENTILES_N;
@@ -187,6 +234,17 @@ export function SolvesRiskSubtab({ solves }: SolvesSubtabProps) {
           sampleCount={risk.sampleSize}
           tooltip={METRIC_TOOLTIPS.iqr}
           hint={iqrHint}
+          compare={
+            compareRisk
+              ? buildDurationCompare(
+                  risk.iqrMs,
+                  compareRisk.iqrMs,
+                  risk.sampleSize,
+                  compareRisk.sampleSize,
+                  { baselineLabel: compareLabel, lowerIsBetter: true },
+                )
+              : undefined
+          }
           icon={Gauge}
         />
         <MetricCard
@@ -195,6 +253,17 @@ export function SolvesRiskSubtab({ solves }: SolvesSubtabProps) {
           tooltip={METRIC_TOOLTIPS.cv}
           hint={
             risk.cv === null ? "Needs ≥ 2 valid solves" : "Standard deviation / mean"
+          }
+          compare={
+            compareRisk
+              ? buildRateCompare(
+                  risk.cv,
+                  compareRisk.cv,
+                  risk.sampleSize,
+                  compareRisk.sampleSize,
+                  { baselineLabel: compareLabel, lowerIsBetter: true },
+                )
+              : undefined
           }
           icon={Activity}
         />
@@ -207,6 +276,22 @@ export function SolvesRiskSubtab({ solves }: SolvesSubtabProps) {
           }
           tooltip="Ratio of the 90th percentile to the median. Higher values indicate a slower tail."
           hint={p90RatioHint}
+          compare={
+            compareRisk
+              ? buildCountCompare(
+                  risk.p90ToP50Ratio,
+                  compareRisk.p90ToP50Ratio,
+                  risk.sampleSize,
+                  compareRisk.sampleSize,
+                  {
+                    baselineLabel: compareLabel,
+                    lowerIsBetter: true,
+                    digits: 2,
+                    suffix: "×",
+                  },
+                )
+              : undefined
+          }
           icon={TrendingUp}
         />
         <MetricCard
@@ -219,6 +304,17 @@ export function SolvesRiskSubtab({ solves }: SolvesSubtabProps) {
               ? "No valid solves"
               : `> ${formatMs(risk.blowUpThresholdMs)} threshold`
           }
+          compare={
+            compareRisk
+              ? buildRateCompare(
+                  risk.blowUpRate,
+                  compareRisk.blowUpRate,
+                  risk.sampleSize,
+                  compareRisk.sampleSize,
+                  { baselineLabel: compareLabel, lowerIsBetter: true },
+                )
+              : undefined
+          }
           icon={TriangleAlert}
         />
       </div>
@@ -229,6 +325,17 @@ export function SolvesRiskSubtab({ solves }: SolvesSubtabProps) {
           value={formatSignedMs(risk.tailLossMs)}
           tooltip={METRIC_TOOLTIPS.tailLoss}
           hint="Mean − median"
+          compare={
+            compareRisk
+              ? buildDurationCompare(
+                  risk.tailLossMs,
+                  compareRisk.tailLossMs,
+                  risk.sampleSize,
+                  compareRisk.sampleSize,
+                  { baselineLabel: compareLabel, lowerIsBetter: true },
+                )
+              : undefined
+          }
           icon={TrendingUp}
         />
         <MetricCard
@@ -236,6 +343,17 @@ export function SolvesRiskSubtab({ solves }: SolvesSubtabProps) {
           value={formatPercent(risk.dnfRate, 1)}
           sampleCount={risk.totalCount}
           hint={`${dnfCount} DNF of ${risk.totalCount} solves`}
+          compare={
+            compareRisk
+              ? buildRateCompare(
+                  risk.dnfRate,
+                  compareRisk.dnfRate,
+                  risk.totalCount,
+                  compareRisk.totalCount,
+                  { baselineLabel: compareLabel, lowerIsBetter: true },
+                )
+              : undefined
+          }
           icon={ShieldAlert}
         />
         <MetricCard
@@ -248,6 +366,17 @@ export function SolvesRiskSubtab({ solves }: SolvesSubtabProps) {
           label="Best DNF-free streak"
           value={String(risk.bestDnfFreeStreak)}
           hint="Longest run without a DNF"
+          compare={
+            compareRisk
+              ? buildCountCompare(
+                  risk.bestDnfFreeStreak,
+                  compareRisk.bestDnfFreeStreak,
+                  risk.totalCount,
+                  compareRisk.totalCount,
+                  { baselineLabel: compareLabel },
+                )
+              : undefined
+          }
           icon={Target}
         />
       </div>
@@ -259,6 +388,17 @@ export function SolvesRiskSubtab({ solves }: SolvesSubtabProps) {
           sampleCount={risk.totalCount}
           tooltip="Estimated chance of completing three consecutive solves without a DNF: (1 − DNF rate)³."
           hint="Three solves without a DNF"
+          compare={
+            compareRisk
+              ? buildRateCompare(
+                  risk.cleanRoundProbability,
+                  compareRisk.cleanRoundProbability,
+                  risk.totalCount,
+                  compareRisk.totalCount,
+                  { baselineLabel: compareLabel },
+                )
+              : undefined
+          }
           icon={Target}
         />
         <MetricCard
@@ -314,13 +454,28 @@ export function SolvesRiskSubtab({ solves }: SolvesSubtabProps) {
 
         <ChartCard
           title="DNF rate trend"
-          description={`Rolling DNF rate across the last ${DNF_TREND_WINDOW} attempts in chronological order.`}
-          sampleCount={risk.totalCount}
+          description={
+            compareDnfTrend
+              ? `Rolling DNF rate across the last ${DNF_TREND_WINDOW} attempts vs ${compareLabel ?? "Baseline"} (nA=${risk.totalCount} vs nB=${compareRisk?.totalCount ?? 0}).`
+              : `Rolling DNF rate across the last ${DNF_TREND_WINDOW} attempts in chronological order.`
+          }
+          sampleCount={compareDnfTrend ? undefined : risk.totalCount}
+          action={
+            compareDnfTrend ? (
+              <Badge tone="neutral" className="tabular-nums">
+                nA={risk.totalCount} vs nB={compareRisk?.totalCount ?? 0}
+              </Badge>
+            ) : undefined
+          }
           tableData={trendTable}
           minSample={{ actual: risk.totalCount, required: 1 }}
           minSampleHref="/timer"
         >
-          <TimerDnfRateTrendChart points={dnfTrend} />
+          <TimerDnfRateTrendChart
+            points={dnfTrend}
+            comparePoints={compareDnfTrend ?? undefined}
+            compareLabel={compareLabel}
+          />
         </ChartCard>
       </div>
     </div>

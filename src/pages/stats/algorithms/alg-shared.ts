@@ -145,6 +145,9 @@ export interface AlgSubtabProps {
   attempts: Solve[];
   /** Raw algorithm attempts in range, before global filters. */
   rawAttempts: Solve[];
+  /** Globally filtered comparison attempts for compare mode. */
+  compareAttempts?: Solve[];
+  compareLabel?: string;
   /** Sessions used to label log rows. */
   sessions: Session[];
 }
