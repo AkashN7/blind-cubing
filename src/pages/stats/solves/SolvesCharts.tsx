@@ -22,7 +22,9 @@ import type {
   MemoExecScatterPoint,
   SittingWarmUpPoint,
   TimerAttemptPoint,
+  TimerCompetitionPoint,
 } from "@/lib/stats/timer-analytics";
+import type { ScrambleAdjustedSeriesPoint } from "@/lib/stats/scramble-complexity";
 import { formatPercent } from "@/lib/stats/format";
 import { formatDuration } from "@/lib/timer/solve-stats";
 import { cn } from "@/lib/utils";
@@ -313,6 +315,144 @@ export interface TimerDnfTrendPoint {
   index: number;
   timestamp: number;
   dnfRate: number;
+}
+
+export function ScrambleComplexityProgressionChart({
+  points,
+}: {
+  points: ScrambleAdjustedSeriesPoint[];
+}) {
+  const data = points.map((point, index) => ({
+    index: index + 1,
+    timePerTargetMs: point.timePerTargetMs,
+    bucket: point.bucket,
+    totalTargets: point.totalTargets,
+  }));
+
+  return (
+    <ChartFrame label="Time per target progression by scramble complexity">
+      <LineChart
+        data={data}
+        margin={{ top: 8, right: 8, left: -12, bottom: 0 }}
+      >
+        <CartesianGrid vertical={false} stroke={GRID_STROKE} />
+        <XAxis dataKey="index" tick={AXIS_TICK} minTickGap={20} />
+        <YAxis
+          tick={AXIS_TICK}
+          tickFormatter={durationFormatter}
+          width={54}
+        />
+        <Tooltip
+          contentStyle={TOOLTIP_STYLE}
+          itemStyle={TOOLTIP_ITEM_STYLE}
+          labelStyle={TOOLTIP_LABEL_STYLE}
+          formatter={durationFormatter}
+          labelFormatter={(label) => `Solve ${label}`}
+        />
+        <Line
+          type="monotone"
+          dataKey="timePerTargetMs"
+          name="Time per target"
+          stroke="var(--chart-2)"
+          strokeWidth={2}
+          dot={{ r: 2 }}
+          connectNulls={false}
+          isAnimationActive={false}
+        />
+      </LineChart>
+    </ChartFrame>
+  );
+}
+
+export function TimerCompetitionRollingChart({
+  points,
+}: {
+  points: TimerCompetitionPoint[];
+}) {
+  return (
+    <ChartFrame label="Rolling bo3 and mo3 competition series">
+      <LineChart
+        data={points}
+        margin={{ top: 8, right: 8, left: -12, bottom: 0 }}
+      >
+        <CartesianGrid vertical={false} stroke={GRID_STROKE} />
+        <XAxis dataKey="index" tick={AXIS_TICK} minTickGap={20} />
+        <YAxis
+          tick={AXIS_TICK}
+          tickFormatter={durationFormatter}
+          width={54}
+        />
+        <Tooltip
+          contentStyle={TOOLTIP_STYLE}
+          itemStyle={TOOLTIP_ITEM_STYLE}
+          labelStyle={TOOLTIP_LABEL_STYLE}
+          formatter={durationFormatter}
+          labelFormatter={(label) => `Solve ${label}`}
+        />
+        <Legend wrapperStyle={LEGEND_STYLE} />
+        <Line
+          type="monotone"
+          dataKey="bo3Ms"
+          name="Rolling bo3"
+          stroke="var(--chart-4)"
+          strokeWidth={2}
+          dot={false}
+          connectNulls={false}
+          isAnimationActive={false}
+        />
+        <Line
+          type="monotone"
+          dataKey="mo3Ms"
+          name="Rolling mo3"
+          stroke="var(--chart-2)"
+          strokeWidth={2}
+          dot={false}
+          connectNulls={false}
+          isAnimationActive={false}
+        />
+      </LineChart>
+    </ChartFrame>
+  );
+}
+
+export function TimerCleanRoundTrendChart({
+  points,
+}: {
+  points: TimerCompetitionPoint[];
+}) {
+  return (
+    <ChartFrame label="Clean-round probability trend over a rolling window">
+      <LineChart
+        data={points}
+        margin={{ top: 8, right: 8, left: -12, bottom: 0 }}
+      >
+        <CartesianGrid vertical={false} stroke={GRID_STROKE} />
+        <XAxis dataKey="index" tick={AXIS_TICK} minTickGap={20} />
+        <YAxis
+          domain={[0, 1]}
+          tick={AXIS_TICK}
+          tickFormatter={percentAxisFormatter}
+          width={40}
+        />
+        <Tooltip
+          contentStyle={TOOLTIP_STYLE}
+          itemStyle={TOOLTIP_ITEM_STYLE}
+          labelStyle={TOOLTIP_LABEL_STYLE}
+          formatter={percentFormatter}
+          labelFormatter={(label) => `Solve ${label}`}
+        />
+        <Line
+          type="monotone"
+          dataKey="cleanRoundProbability"
+          name="Clean-round probability"
+          stroke="var(--chart-3)"
+          strokeWidth={2}
+          dot={false}
+          isAnimationActive={false}
+        />
+      </LineChart>
+    </ChartFrame>
+  );
 }
 
 export function TimerDnfRateTrendChart({

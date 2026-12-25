@@ -4,6 +4,7 @@ import type { MemoLatencyQuadrant } from "@/lib/stats/memo-analytics";
 import {
   analyzeMemoLapsesAndAdherence,
   analyzeMemoSittingFatigue,
+  buildMemoRetentionCurve,
   buildMemoRetentionTrend,
   buildRetentionByInterval,
   summarizeMemoLatencyAndEfficiency,
@@ -25,10 +26,13 @@ import {
   LegacyCaptureNote,
 } from "./memo-capture";
 import {
+  formatMemoInterval,
   formatMemoLatency,
   formatMemoPercent,
+  formatSignedPoints,
   type MemoSubtabProps,
 } from "./memo-shared";
+import { MemoConfusionPanel } from "./MemoConfusionPanel";
 
 const QUADRANT_LABELS: Record<MemoLatencyQuadrant, string> = {
   "fast-accurate": "Fast & accurate",
@@ -96,6 +100,10 @@ export function MemoRetentionSubtab({
     () => buildRetentionByInterval(rangeDirectionEvents, direction),
     [direction, rangeDirectionEvents],
   );
+  const retentionCurve = useMemo(
+    () => buildMemoRetentionCurve(rangeDirectionEvents, direction),
+    [direction, rangeDirectionEvents],
+  );
   const latency = useMemo(
     () => summarizeMemoLatencyAndEfficiency(rangeDirectionEvents, direction),
     [direction, rangeDirectionEvents],
@@ -155,6 +163,20 @@ export function MemoRetentionSubtab({
     latencySufficient && latency.correctPerMinute !== null
       ? `${latency.correctPerMinute.toFixed(2)} / min`
       : "--";
+  const scheduledCapturedCount =
+    retentionCurve.onTimeReviewCount + retentionCurve.lateReviewCount;
+  const retentionCurveSampleCount = retentionCurve.points.reduce(
+    (sum, point) => sum + point.attempts,
+    0,
+  );
+  const latePenaltyHint =
+    retentionCurve.lateReviewPenalty !== null
+      ? `${retentionCurve.onTimeReviewCount} on-time vs ${retentionCurve.lateReviewCount} late scheduled reviews`
+      : retentionCurve.points.length === 0
+        ? "Need ≥ 1 sufficient interval bucket"
+        : scheduledCapturedCount < MIN_RETENTION_BUCKET_N
+          ? `Need ≥ ${MIN_RETENTION_BUCKET_N} scheduled reviews`
+          : "Need both on-time and late scheduled reviews";
 
   return (
     <div className="space-y-4">
@@ -333,6 +355,90 @@ export function MemoRetentionSubtab({
             </p>
           )}
         </div>
+      </ChartCard>
+
+      <ChartCard
+        title="Retention curve insights"
+        description="Wilson 95% confidence bands appear on the interval accuracy chart. Decay and adherence summaries unlock once interval buckets meet the retention threshold."
+        sampleCount={retentionCurveSampleCount}
+        tableData={{
+          columns: [
+            {
+              header: "Interval bucket",
+              accessor: (point) => point.label,
+            },
+            {
+              header: "Mean interval",
+              accessor: (point) =>
+                formatMemoInterval(point.meanIntervalDays),
+            },
+            {
+              header: "Captured n",
+              accessor: (point) => String(point.attempts),
+            },
+            {
+              header: "Accuracy",
+              accessor: (point) => formatMemoPercent(point.accuracy),
+            },
+            {
+              header: "95% CI",
+              accessor: (point) =>
+                `${formatMemoPercent(point.ciLow)}–${formatMemoPercent(point.ciHigh)}`,
+            },
+          ],
+          rows: retentionCurve.points,
+        }}
+      >
+        {retentionCurve.points.length === 0 ? (
+          <CollectingDataNotice
+            detail={`Need ≥ ${MIN_RETENTION_BUCKET_N} captured reviews in an interval bucket to estimate the retention curve.`}
+          />
+        ) : (
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            <RetentionStat
+              label="Memory half-life"
+              value={
+                retentionCurve.halfLifeDays === null
+                  ? "--"
+                  : `${retentionCurve.halfLifeDays.toFixed(1)} d`
+              }
+              hint={
+                retentionCurve.halfLifeDays === null
+                  ? "Need ≥ 2 sufficient interval buckets with declining accuracy"
+                  : "Estimated log-linear recall decay"
+              }
+            />
+            <RetentionStat
+              label="Late-review penalty"
+              value={
+                retentionCurve.lateReviewPenalty === null
+                  ? "--"
+                  : formatSignedPoints(
+                      retentionCurve.lateReviewPenalty * 100,
+                    )
+              }
+              hint={latePenaltyHint}
+            />
+            <RetentionStat
+              label="On-time accuracy"
+              value={formatMemoPercent(retentionCurve.onTimeAccuracy)}
+              hint={
+                retentionCurve.onTimeReviewCount > 0
+                  ? `${retentionCurve.onTimeReviewCount} on-time scheduled reviews`
+                  : "No on-time scheduled reviews yet"
+              }
+            />
+            <RetentionStat
+              label="Late accuracy"
+              value={formatMemoPercent(retentionCurve.lateAccuracy)}
+              hint={
+                retentionCurve.lateReviewCount > 0
+                  ? `${retentionCurve.lateReviewCount} late scheduled reviews`
+                  : "No late scheduled reviews yet"
+              }
+            />
+          </div>
+        )}
       </ChartCard>
 
       <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
@@ -613,6 +719,12 @@ export function MemoRetentionSubtab({
           </p>
         </div>
       </ChartCard>
+
+      <MemoConfusionPanel
+        events={rangeDirectionEvents}
+        pairs={data.memoPairs}
+        direction={direction}
+      />
     </div>
   );
 }

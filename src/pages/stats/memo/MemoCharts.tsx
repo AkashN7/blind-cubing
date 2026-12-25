@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import {
+  Area,
   Bar,
   BarChart,
   CartesianGrid,
@@ -198,15 +199,27 @@ export function MemoIntervalRetentionChart({
 }: {
   buckets: MemoRetentionIntervalBucket[];
 }) {
-  const data = buckets.map((bucket) => ({
-    label: bucket.label,
-    accuracy: bucket.sufficient ? bucket.accuracy : null,
-    attempts: bucket.attempts,
-  }));
+  const data = buckets.map((bucket) => {
+    const hasInterval =
+      bucket.sufficient &&
+      bucket.accuracy !== null &&
+      bucket.ciLow !== null &&
+      bucket.ciHigh !== null;
+    return {
+      label: bucket.label,
+      accuracy: hasInterval ? bucket.accuracy : null,
+      ciBase: hasInterval ? bucket.ciLow : null,
+      ciSpan:
+        hasInterval && bucket.ciHigh !== null && bucket.ciLow !== null
+          ? Math.max(0, bucket.ciHigh - bucket.ciLow)
+          : null,
+      attempts: bucket.attempts,
+    };
+  });
 
   return (
     <ChartFrame label="Memo accuracy by review interval">
-      <BarChart
+      <ComposedChart
         data={data}
         margin={{ top: 8, right: 8, left: -18, bottom: 0 }}
       >
@@ -224,13 +237,42 @@ export function MemoIntervalRetentionChart({
           labelStyle={TOOLTIP_LABEL_STYLE}
           formatter={percentFormatter}
         />
-        <Bar
+        <Area
+          type="monotone"
+          dataKey="ciBase"
+          stackId="ci"
+          stroke="none"
+          fill="transparent"
+          name="95% CI lower"
+          legendType="none"
+          tooltipType="none"
+          isAnimationActive={false}
+          connectNulls={false}
+        />
+        <Area
+          type="monotone"
+          dataKey="ciSpan"
+          stackId="ci"
+          stroke="none"
+          fill="var(--chart-2)"
+          fillOpacity={0.18}
+          name="95% CI band"
+          legendType="none"
+          tooltipType="none"
+          isAnimationActive={false}
+          connectNulls={false}
+        />
+        <Line
+          type="monotone"
           dataKey="accuracy"
           name="Accuracy"
-          fill="var(--chart-2)"
-          radius={[3, 3, 0, 0]}
+          stroke="var(--chart-2)"
+          strokeWidth={2}
+          dot={{ r: 3 }}
+          connectNulls={false}
+          isAnimationActive={false}
         />
-      </BarChart>
+      </ComposedChart>
     </ChartFrame>
   );
 }

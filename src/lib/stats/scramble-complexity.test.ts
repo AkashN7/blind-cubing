@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { Solve } from "@/db/database";
+import type { ScrambleAttempt, Solve } from "@/db/database";
 import {
   analyzeScrambleComplexity,
   analyzeSolvesComplexityBatch,
   summarizeScrambleAdjustedSolves,
+  summarizeScrambleTrainerCorrelation,
+  type ScrambleAdjustedSeriesPoint,
   type ScrambleComplexityMetrics,
 } from "./scramble-complexity";
 
@@ -199,6 +201,62 @@ describe("analyzeSolvesComplexityBatch", () => {
       await analyzeScrambleComplexity("U", "3style", buffers),
     );
   });
+
+  it("skips invalid scrambles without failing the rest of the batch", async () => {
+    const result = await analyzeSolvesComplexityBatch(
+      [
+        solve(1, "R U"),
+        solve(2, "Z"),
+        solve(3, "U"),
+      ],
+      { method: "3style" },
+    );
+
+    expect(result.size).toBe(2);
+    expect(result.has(1)).toBe(true);
+    expect(result.has(2)).toBe(false);
+    expect(result.has(3)).toBe(true);
+  });
+
+  it("stops between chunks and returns partial results when aborted", async () => {
+    const controller = new AbortController();
+    const progress: Array<[number, number]> = [];
+    const solves = [
+      solve(1, "R U"),
+      solve(2, "U"),
+      solve(3, "R"),
+      solve(4, "F"),
+    ];
+
+    const result = await analyzeSolvesComplexityBatch(
+      solves,
+      { method: "3style" },
+      {
+        chunkSize: 2,
+        signal: controller.signal,
+        onProgress: (done, total) => {
+          progress.push([done, total]);
+          if (done === 2) controller.abort();
+        },
+      },
+    );
+
+    expect(progress).toEqual([[2, 4]]);
+    expect(Array.from(result.keys()).sort()).toEqual([1, 2]);
+  });
+
+  it("returns an empty map immediately when already aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+
+    const result = await analyzeSolvesComplexityBatch(
+      [solve(1, "R U")],
+      { method: "3style" },
+      { signal: controller.signal },
+    );
+
+    expect(result.size).toBe(0);
+  });
 });
 
 describe("summarizeScrambleAdjustedSolves", () => {
@@ -298,6 +356,112 @@ describe("summarizeScrambleAdjustedSolves", () => {
       dnf: false,
       timeMs: 45_000,
       timePerTargetMs: 1500,
+    });
+  });
+});
+
+function seriesPoint(
+  timestamp: number,
+  timePerTargetMs: number | null,
+  solveId: number,
+): ScrambleAdjustedSeriesPoint {
+  return {
+    solveId,
+    timestamp,
+    bucket: "light",
+    totalTargets: 10,
+    complexityScore: 10,
+    dnf: timePerTargetMs === null,
+    timeMs: timePerTargetMs === null ? 30_000 : timePerTargetMs * 10,
+    timePerTargetMs,
+  };
+}
+
+function attempt(
+  timestamp: number,
+  valid: boolean,
+  id: number,
+): ScrambleAttempt {
+  return {
+    id,
+    timestamp,
+    scramble: "R U",
+    method: "3style",
+    buffers: { corner: "C", edge: "C", parityEdgeSwap: "B" },
+    edgesInput: "",
+    cornersInput: "",
+    flipsInput: "",
+    twistsInput: "",
+    result: {
+      edges: valid,
+      corners: valid,
+      flips: valid,
+      twists: valid,
+      parity: valid,
+    },
+    valid,
+    errorTypes: valid ? [] : ["wrong_target"],
+    solutionShown: false,
+  };
+}
+
+describe("summarizeScrambleTrainerCorrelation", () => {
+  it("correlates daily timer time per target with Scramble Trainer accuracy", () => {
+    const day2 = now + DAY_MS;
+    const day3 = now + 2 * DAY_MS;
+    const day4 = now + 3 * DAY_MS;
+    const series = [
+      seriesPoint(now, 1000, 1),
+      seriesPoint(day2, null, 2),
+      seriesPoint(day2, 2000, 3),
+      seriesPoint(day3, 3000, 4),
+    ];
+    const attempts = [
+      attempt(now, true, 1),
+      attempt(now, false, 2),
+      attempt(day2, true, 3),
+      attempt(day2, true, 4),
+      attempt(day2, true, 5),
+      attempt(day2, false, 6),
+      attempt(day3, true, 7),
+      attempt(day3, true, 8),
+      attempt(day4, true, 9),
+      attempt(day4, false, 10),
+    ];
+
+    const summary = summarizeScrambleTrainerCorrelation(series, attempts);
+
+    expect(summary.sampleDays).toBe(3);
+    expect(summary.timerTimePerTargetMs).toBe(2000);
+    expect(summary.scrambleAccuracy).toBeCloseTo(0.7);
+    expect(summary.correlation).toBeCloseTo(1);
+  });
+
+  it("requires at least 3 shared days and ignores timer-only days", () => {
+    const day2 = now + DAY_MS;
+    const day3 = now + 2 * DAY_MS;
+    const series = [
+      seriesPoint(now, 1000, 1),
+      seriesPoint(day2, 2000, 2),
+      seriesPoint(day3, 3000, 3),
+    ];
+    const attempts = [
+      attempt(now, true, 1),
+      attempt(day2, true, 2),
+      attempt(day2, false, 3),
+    ];
+
+    const summary = summarizeScrambleTrainerCorrelation(series, attempts);
+
+    expect(summary.sampleDays).toBe(2);
+    expect(summary.correlation).toBeNull();
+
+    const empty = summarizeScrambleTrainerCorrelation([], []);
+    expect(empty).toEqual({
+      sampleDays: 0,
+      timerTimePerTargetMs: null,
+      scrambleAccuracy: null,
+      correlation: null,
     });
   });
 });

@@ -10,6 +10,8 @@ import {
   EmptyStateWithTrainerLink,
 } from "./StatsUi";
 import { SolvesCollectionsSubtab } from "./solves/SolvesCollectionsSubtab";
+import { SolvesCompetitionPanel } from "./solves/SolvesCompetitionPanel";
+import { SolvesComplexityPanel } from "./solves/SolvesComplexityPanel";
 import { SolvesLogSubtab } from "./solves/SolvesLogSubtab";
 import { SolvesProgressionSubtab } from "./solves/SolvesProgressionSubtab";
 import { SolvesRiskSubtab } from "./solves/SolvesRiskSubtab";
@@ -121,6 +123,16 @@ export function TimerTab({
     return undefined;
   }, [data.compareData, data.compareWindow, data.timerSolves, now]);
 
+  const rangeScrambleAttempts = useMemo(
+    () =>
+      filterByRange(
+        data.scrambleAttempts,
+        data.primaryWindow ?? range,
+        now,
+      ),
+    [data.primaryWindow, data.scrambleAttempts, now, range],
+  );
+
   const compareSolves = useMemo(() => {
     if (!compareRangeSolves) return undefined;
     return mode === "all"
@@ -205,7 +217,14 @@ export function TimerTab({
           <SolvesProgressionSubtab {...subtabProps} />
         </TabsContent>
         <TabsContent value="risk" className="mt-0 focus-visible:outline-none">
-          <SolvesRiskSubtab {...subtabProps} />
+          <div className="space-y-4">
+            <SolvesRiskSubtab {...subtabProps} />
+            <SolvesComplexityPanel
+              solves={modeSolves}
+              scrambleAttempts={rangeScrambleAttempts}
+            />
+            <SolvesCompetitionPanel solves={modeSolves} />
+          </div>
         </TabsContent>
         <TabsContent
           value="memo-execution"
